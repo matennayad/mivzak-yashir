@@ -1,0 +1,1 @@
+-keep class il.mivzak.yashir.line.LineCall { *; }

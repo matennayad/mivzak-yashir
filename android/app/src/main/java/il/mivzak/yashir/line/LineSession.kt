@@ -1,0 +1,418 @@
+package il.mivzak.yashir.line
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.content.Context
+import android.content.pm.PackageManager
+import android.media.AudioManager
+import android.media.AudioRecord
+import android.media.MediaRecorder
+import android.net.Uri
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.telecom.Call
+import android.telecom.TelecomManager
+import il.mivzak.yashir.data.Job
+import il.mivzak.yashir.data.Prefs
+import il.mivzak.yashir.data.Store
+import il.mivzak.yashir.data.Wire
+import kotlinx.coroutines.flow.MutableStateFlow
+import org.json.JSONObject
+import kotlin.math.sqrt
+
+/**
+ * One line call: dial, log in, send one command, receive segments, verify, hang up, restore everything.
+ * The call/DTMF/capture/silent-audio mechanics are the ones of Maane Yashir 2.6 (Talk.java); the protocol on top
+ * is Mivzak Yashir's (see server/mivzak/line.py).
+ */
+object LineSession {
+    enum class Phase { IDLE, PREPARING, DIALING, CONNECTING, REQUESTING, RECEIVING, DONE, FAILED, CANCELLED }
+    enum class Request { DAILY, NEWS, MAGAZINE, CREATE_JOB, JOB_STATUS, JOB_DOWNLOAD }
+
+    data class Status(
+        val phase: Phase = Phase.IDLE,
+        val request: Request? = null,
+        val message: String = "",
+        val segmentsDone: Int = 0,
+        val segmentsTotal: Int = 0,
+        val blocksHave: Int = 0,
+        val blocksTotal: Int = 0,
+        val bytes: Int = 0,
+        val corrected: Int = 0,
+        val startedAt: Long = 0,
+        val receiveStartedAt: Long = 0,
+        val silent: Boolean = false,
+        val editionNo: Long = 0,
+        val verified: Boolean = false,
+        val job: Job? = null,
+        val action: String = "",
+    ) {
+        val active get() = phase in setOf(Phase.PREPARING, Phase.DIALING, Phase.CONNECTING, Phase.REQUESTING, Phase.RECEIVING)
+    }
+
+    val status = MutableStateFlow(Status())
+    private val ui = Handler(Looper.getMainLooper())
+    private lateinit var ctx: Context
+
+    // capture (Talk.startCapture / listen)
+    @Volatile private var listening = false
+    @Volatile private var cap: ShortArray? = null
+    @Volatile private var capLen = 0
+    @Volatile private var lastLoud = 0L
+    @Volatile private var decoding = false
+    private var current: FastText.Result? = null
+    private var lastBlocks = 0
+    private var lastProgress = 0L
+    private var resendTries = 0
+    private var commandAt = 0L
+    private var request: Request? = null
+    private var jobNum = 0L
+    private var targetEdition = 0L
+    private var wantedIndices: List<Int>? = null
+    private var canHear = false
+
+    // silent mode (Talk.quiet / restoreVolume)
+    private var savedVolume = -1
+    private var savedDtmfVol = -1
+    private var dlMuted = false
+    private var speakerForced = false
+
+    private fun set(f: (Status) -> Status) { status.value = f(status.value) }
+
+    // ------------------------------------------------------------------ public API
+    fun start(context: Context, req: Request, job: Long = 0) {
+        ctx = context.applicationContext
+        if (status.value.active) return
+        val p = Prefs(ctx)
+        if (p.number.isBlank()) return fail("לא הוגדר מספר הקו. הגדרות ← תקשורת.", "settings")
+        if (p.deviceKey.length < 6) return fail("לא הוגדר קוד מכשיר. הגדרות ← תקשורת.", "settings")
+        if (ctx.checkSelfPermission(Manifest.permission.CALL_PHONE) != PackageManager.PERMISSION_GRANTED)
+            return fail("חסרה הרשאה לחיוג. אפשר לתת אותה במסך ההגדרה.", "setup")
+        request = req; jobNum = job; targetEdition = 0; wantedIndices = null
+        canHear = Module.canHear(ctx)
+        status.value = Status(Phase.PREPARING, req, "מכין את החיוג", startedAt = System.currentTimeMillis(), silent = canHear && p.silent)
+        LineCall.lineNumber = p.number
+        Thread {
+            var err: String? = null
+            if (!Root.isOurDialer(ctx)) {
+                err = if (Root.check()) Root.becomeDialer(ctx) else "כדי לחייג ולשלוח פקודות לקו, מבזק ישיר צריך להיות זמנית אפליקציית הטלפון. אפשר לאשר זאת במסך ההגדרה."
+            }
+            if (err == null && canHear && p.silent) Root.silenceDtmfTone(ctx)
+            ui.post {
+                if (err != null) { fail(err, "setup"); return@post }
+                try {
+                    LineCall.appCtx = ctx
+                    LineCall.dialingSince = System.currentTimeMillis()
+                    val dial = p.number.split(",")[0].filter { it.isDigit() || it == '+' || it == '*' || it == '#' }
+                    (ctx.getSystemService(Context.TELECOM_SERVICE) as TelecomManager).placeCall(Uri.fromParts("tel", dial, null), Bundle())
+                    set { it.copy(phase = Phase.DIALING, message = "מחייג לקו") }
+                    ui.postDelayed({ if (status.value.phase == Phase.DIALING && LineCall.line == null) fail("החיוג לא יצא. נסו שוב.", "retry") }, 30000)
+                } catch (e: SecurityException) {
+                    fail("אין הרשאה לחייג.", "setup")
+                } catch (e: Exception) {
+                    fail("החיוג נכשל. נסו שוב.", "retry")
+                }
+            }
+        }.start()
+    }
+
+    fun cancel() {
+        if (!status.value.active) return
+        if (LineCall.line != null && status.value.phase == Phase.RECEIVING) LineCall.dtmf("0#", null)
+        finish(Phase.CANCELLED, "הקבלה בוטלה. מה שכבר התקבל נשמר, ואפשר להמשיך מאותה נקודה.", hangupDelay = 800)
+    }
+
+    fun reset() { if (!status.value.active) status.value = Status() }
+
+    // ------------------------------------------------------------------ call events (from LineCall)
+    @JvmStatic fun onLineState(state: Int) {
+        ui.post {
+            when (state) {
+                Call.STATE_DIALING, Call.STATE_CONNECTING -> set { it.copy(phase = Phase.CONNECTING, message = "ממתין למענה") }
+                Call.STATE_ACTIVE -> if (status.value.phase in setOf(Phase.DIALING, Phase.CONNECTING)) onAnswered()
+                Call.STATE_DISCONNECTED -> onLineEnded()
+            }
+        }
+    }
+
+    @JvmStatic fun onLineEnded() {
+        ui.post { if (status.value.active) finish(Phase.FAILED, endedMessage(), hangupDelay = 0) }
+    }
+
+    private fun endedMessage(): String {
+        val s = status.value
+        return if (s.segmentsDone > 0) "השיחה נותקה באמצע. ${s.segmentsDone} מקטעים נשמרו, ואפשר להמשיך את הקבלה." else "השיחה הסתיימה לפני שהתקבלו נתונים. נסו שוב."
+    }
+
+    private fun onAnswered() {
+        set { it.copy(phase = Phase.REQUESTING, message = "מתחבר לשרת") }
+        startListening()
+        val p = Prefs(ctx)
+        if (canHear && p.silent) quiet() else {
+            // Without permission to hear the call: the tones are picked up by the microphone, so the speaker must be on.
+            LineCall.setSpeaker(true); speakerForced = true
+        }
+        val suffix = p.number.substringAfter(",", "")
+        val delay = if (suffix.isNotEmpty()) 1500L else 0L
+        ui.postDelayed({
+            if (suffix.isNotEmpty()) LineCall.dtmf(suffix, null)
+            ui.postDelayed({ send("9" + p.deviceKey + "#") }, 2500)
+        }, delay)
+        ui.postDelayed(::tick, 2000)
+    }
+
+    // ------------------------------------------------------------------ commands
+    private fun send(cmd: String) {
+        startCapture()
+        current = null; lastBlocks = 0; resendTries = 0
+        commandAt = System.currentTimeMillis(); lastProgress = commandAt
+        LineCall.dtmf(cmd, null)
+    }
+
+    private fun sendRequest(hello: JSONObject) {
+        val store = Store.get(ctx)
+        val serverDaily = if (hello.isNull("daily")) 0L else hello.optLong("daily")
+        val req = request ?: return
+        set { it.copy(phase = Phase.RECEIVING, message = "מבקש מהשרת", receiveStartedAt = System.currentTimeMillis()) }
+        when (req) {
+            Request.DAILY, Request.NEWS, Request.MAGAZINE -> {
+                if (serverDaily == 0L) return finish(Phase.FAILED, "אין עדיין מהדורה יומית מוכנה בשרת. המהדורה מוכנה בדרך כלל בסביבות 13:00.")
+                targetEdition = serverDaily
+                val have = store.haveSegments(serverDaily)
+                val byPart = store.segmentIndicesByPart(serverDaily)
+                if (have.contains(0) && byPart.isNotEmpty()) {
+                    // Resume: ask only for what is missing (news first, then magazine).
+                    val parts = when (req) { Request.NEWS -> listOf(Wire.PART_NEWS); Request.MAGAZINE -> listOf(Wire.PART_MAGAZINE); else -> listOf(Wire.PART_NEWS, Wire.PART_MAGAZINE) }
+                    val missing = parts.flatMap { byPart[it].orEmpty() }.filter { it !in have }
+                    if (missing.isEmpty()) return finish(Phase.DONE, "המהדורה כבר שמורה במכשיר במלואה.", verified = true)
+                    wantedIndices = missing
+                    set { it.copy(segmentsTotal = missing.size, editionNo = serverDaily) }
+                    send("7" + "%06d".format(serverDaily) + "1" + missing.joinToString("") { "%03d".format(it) } + "#")
+                } else {
+                    send(when (req) { Request.NEWS -> "2#"; Request.MAGAZINE -> "3#"; else -> "1#" })
+                }
+            }
+            Request.CREATE_JOB -> {
+                // The same request id is reused until the server confirms it, so a dropped call never creates a second job.
+                val sp = ctx.getSharedPreferences("line_state", Context.MODE_PRIVATE)
+                val reqId = sp.getString("pending_req", null) ?: (100000..999999).random().toString().also { sp.edit().putString("pending_req", it).apply() }
+                send("5$reqId#")
+            }
+            Request.JOB_STATUS -> send("60%06d#".format(jobNum))
+            Request.JOB_DOWNLOAD -> send("61%06d#".format(jobNum))
+        }
+    }
+
+    // ------------------------------------------------------------------ receiving
+    private fun tick() {
+        if (!status.value.active || !listening) return
+        ui.postDelayed(::tick, 1500)
+        val buf = cap ?: return
+        if (decoding) return
+        decoding = true
+        val n = capLen
+        Thread {
+            val r = try { FastText.decode(buf, n, null) } catch (e: Exception) { null }
+            ui.post { decoding = false; onDecoded(r, buf) }
+        }.start()
+    }
+
+    private fun onDecoded(r: FastText.Result?, buf: ShortArray) {
+        if (buf !== cap || !status.value.active) return
+        if (r?.blocks != null) current = FastText.Result.merge(current, r)
+        val cur = current
+        val now = System.currentTimeMillis()
+        val have = cur?.blocks?.count { it != null } ?: 0
+        if (have > lastBlocks) { lastBlocks = have; lastProgress = now }
+        set { it.copy(blocksHave = have, blocksTotal = cur?.total ?: 0) }
+        if (cur != null && cur.complete) return onSegmentAudio(cur)
+        val quietFor = now - lastLoud
+        if (cur?.blocks != null && quietFor > 2500 && now - lastProgress > 3000) {
+            // The file ended and some blocks were damaged: ask only for them (Maane Yashir "4<missing>#").
+            if (resendTries < 3) {
+                resendTries++
+                set { it.copy(corrected = it.corrected + cur.missing.length / 2, message = "מבקש שוב חלקים שנפגמו") }
+                startCapture()               // keep `current`, merge the resend into it
+                lastProgress = now
+                LineCall.dtmf("4" + cur.missing + "#", null)
+            } else finish(Phase.FAILED, "חלק מהנתונים לא נקלט אחרי כמה ניסיונות. מה שהתקבל נשמר, ואפשר להמשיך מאותה נקודה.")
+            return
+        }
+        if (now - commandAt > 75000 && have == 0) finish(Phase.FAILED, "לא התקבלו נתונים מהקו. בדקו את מספר הקו ונסו שוב.")
+    }
+
+    private fun onSegmentAudio(r: FastText.Result) {
+        val bytes = r.bytes()
+        val len = Wire.frameLength(bytes)
+        val seg = try {
+            if (len < 0 || len > bytes.size) throw Wire.WireException("length")
+            Wire.parse(bytes.copyOf(len))
+        } catch (e: Exception) {
+            // Every block passed RS but the frame is wrong: ask for the whole segment again (bounded).
+            if (resendTries++ < 3) { startCapture(); current = null; lastBlocks = 0; LineCall.dtmf("4#", null) }
+            else finish(Phase.FAILED, "נתונים שגויים התקבלו מהקו. מה שהתקבל נשמר. נסו שוב.")
+            return
+        }
+        if (seg.part == Wire.PART_CONTROL) return onControl(JSONObject(seg.json))
+        val store = Store.get(ctx)
+        store.saveSegment(seg, bytes.copyOf(len))
+        set {
+            val total = wantedIndices?.size ?: seg.count
+            it.copy(segmentsDone = it.segmentsDone + 1, segmentsTotal = total, bytes = it.bytes + len, editionNo = seg.editionNo,
+                message = if (seg.part == Wire.PART_MAGAZINE) "מקבל את המגזין" else "מקבל חדשות")
+        }
+        send("8#")
+    }
+
+    private fun onControl(o: JSONObject) {
+        when (o.optString("t")) {
+            "hello" -> sendRequest(o)
+            "job" -> {
+                val st = o.optString("status")
+                val eta = o.optLong("eta_sec", 300)
+                val job = Job(o.optLong("job"), o.optString("req"), System.currentTimeMillis(),
+                    System.currentTimeMillis() + eta * 1000, st, o.optLong("edition"), System.currentTimeMillis())
+                ctx.getSharedPreferences("line_state", Context.MODE_PRIVATE).edit().remove("pending_req").apply()
+                val store = Store.get(ctx)
+                val prev = store.activeJob()
+                store.saveJob(if (prev != null && prev.num == job.num) job.copy(created = prev.created) else job)
+                set { it.copy(job = job) }
+                when {
+                    request == Request.JOB_DOWNLOAD && st == "ready" -> Unit // segments follow
+                    st == "ready" -> finish(Phase.DONE, "המהדורה מוכנה בשרת. אפשר להוריד אותה עכשיו.")
+                    st == "failed" -> finish(Phase.FAILED, o.optString("error", "ההכנה נכשלה בשרת. אפשר לבקש שוב."))
+                    else -> {
+                        Reminder.schedule(ctx, job.etaAt)
+                        finish(Phase.DONE, "הבקשה התקבלה. זמן הכנה משוער: ${(eta + 59) / 60} דקות. אפשר לנתק ולהתקשר שוב אחר כך.")
+                    }
+                }
+            }
+            "done" -> verifyAndFinish()
+            "cancelled" -> finish(Phase.CANCELLED, "הקבלה בוטלה.")
+            "error" -> finish(Phase.FAILED, o.optString("msg", "שגיאה בשרת").ifEmpty { "שגיאה בשרת" } +
+                when (o.optString("code")) { "auth" -> ". בדקו את קוד המכשיר בהגדרות."; "rate" -> ""; else -> "" })
+            else -> finish(Phase.FAILED, "התקבלה תשובה לא מוכרת מהשרת.")
+        }
+    }
+
+    private fun verifyAndFinish() {
+        val s = status.value
+        val no = s.editionNo
+        if (no == 0L) return finish(Phase.FAILED, "לא התקבלה מהדורה.")
+        val store = Store.get(ctx)
+        val have = store.haveSegments(no)
+        val byPart = store.segmentIndicesByPart(no)
+        val needed = when (request) {
+            Request.NEWS -> listOf(0) + byPart[Wire.PART_NEWS].orEmpty()
+            Request.MAGAZINE -> listOf(0) + byPart[Wire.PART_MAGAZINE].orEmpty()
+            else -> byPart.values.flatten()
+        }
+        val ok = byPart.isNotEmpty() && needed.all { it in have }
+        if (ok) finish(Phase.DONE, "המהדורה התקבלה ונבדקה בהצלחה.", verified = true)
+        else finish(Phase.FAILED, "המהדורה לא התקבלה במלואה. מה שהתקבל נשמר, ואפשר להמשיך את הקבלה.")
+    }
+
+    // ------------------------------------------------------------------ finish + restore
+    private fun fail(msg: String, action: String = "") {
+        status.value = status.value.copy(phase = Phase.FAILED, message = msg, action = action)
+    }
+
+    private fun finish(phase: Phase, msg: String, verified: Boolean = false, hangupDelay: Long = 600) {
+        if (!status.value.active) return
+        val s = status.value
+        set { it.copy(phase = phase, message = msg, verified = verified, action = if (phase == Phase.FAILED && it.segmentsDone > 0) "resume" else it.action) }
+        stopListening()
+        restoreAudio()
+        ui.postDelayed({ LineCall.hangupLine() }, hangupDelay)
+        Thread { if (canHear) Root.restoreDtmfTone(ctx) }.start()
+        try {
+            val secs = ((System.currentTimeMillis() - s.startedAt) / 1000).toInt()
+            Store.get(ctx).logTransfer(request?.name ?: "", s.segmentsDone, s.bytes, secs, s.corrected, phase == Phase.DONE, msg)
+        } catch (_: Exception) {}
+    }
+
+    private fun startCapture() { capLen = 0; cap = ShortArray(1_440_000) }
+
+    @SuppressLint("MissingPermission")
+    private fun startListening() {
+        if (listening) return
+        listening = true
+        Thread({
+            var rec: AudioRecord? = null
+            try {
+                val src = if (canHear) MediaRecorder.AudioSource.VOICE_DOWNLINK else MediaRecorder.AudioSource.MIC
+                rec = AudioRecord(src, 8000, android.media.AudioFormat.CHANNEL_IN_MONO, android.media.AudioFormat.ENCODING_PCM_16BIT,
+                    maxOf(AudioRecord.getMinBufferSize(8000, android.media.AudioFormat.CHANNEL_IN_MONO, android.media.AudioFormat.ENCODING_PCM_16BIT), 8000))
+                if (rec.state != AudioRecord.STATE_INITIALIZED) {
+                    ui.post { finish(Phase.FAILED, "לא ניתן להאזין לשיחה. בדקו את הרשאת המיקרופון.") }
+                    return@Thread
+                }
+                rec.startRecording()
+                val frame = ShortArray(160)
+                while (listening) {
+                    val n = rec.read(frame, 0, frame.size)
+                    if (n <= 0) break
+                    var e = 0.0
+                    for (i in 0 until n) e += frame[i] * frame[i].toDouble()
+                    if (sqrt(e / n) / 32768.0 > 0.012) lastLoud = System.currentTimeMillis()
+                    val c = cap
+                    if (c != null) {
+                        val m = minOf(n, c.size - capLen)
+                        if (m > 0) { System.arraycopy(frame, 0, c, capLen, m); capLen += m }
+                    }
+                }
+            } catch (e: Exception) {
+                ui.post { finish(Phase.FAILED, "שגיאה בהאזנה לשיחה.") }
+            } finally {
+                try { rec?.stop() } catch (_: Exception) {}
+                rec?.release()
+                listening = false
+            }
+        }, "mivzak-listen").start()
+    }
+
+    private fun stopListening() { listening = false; cap = null }
+
+    private fun am() = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+
+    /** Silent mode (root + permission to hear the call): call and keypad volume to zero, earpiece path muted. */
+    private fun quiet() {
+        val am = am()
+        try {
+            if (savedVolume < 0) savedVolume = am.getStreamVolume(AudioManager.STREAM_VOICE_CALL)
+            ctx.getSharedPreferences("line_state", Context.MODE_PRIVATE).edit().putInt("saved_call_volume", savedVolume).apply()
+            am.setStreamVolume(AudioManager.STREAM_VOICE_CALL, am.getStreamMinVolume(AudioManager.STREAM_VOICE_CALL), 0)
+            am.adjustStreamVolume(AudioManager.STREAM_VOICE_CALL, AudioManager.ADJUST_MUTE, 0)
+        } catch (_: Exception) {}
+        try { if (savedDtmfVol < 0) savedDtmfVol = am.getStreamVolume(AudioManager.STREAM_DTMF); am.setStreamVolume(AudioManager.STREAM_DTMF, 0, 0) } catch (_: Exception) {}
+        try { am.setParameters("Set_SpeechCall_DL_Mute=1"); dlMuted = true } catch (_: Exception) {}
+        if (LineCall.speakerOn()) LineCall.setSpeaker(false)
+    }
+
+    /** Always runs at the end (success, error, cancel, disconnect): the phone's audio is left as it was. */
+    private fun restoreAudio() {
+        val am = am()
+        if (savedVolume >= 0) {
+            try { am.adjustStreamVolume(AudioManager.STREAM_VOICE_CALL, AudioManager.ADJUST_UNMUTE, 0) } catch (_: Exception) {}
+            try { am.setStreamVolume(AudioManager.STREAM_VOICE_CALL, savedVolume, 0) } catch (_: Exception) {}
+            savedVolume = -1
+            ctx.getSharedPreferences("line_state", Context.MODE_PRIVATE).edit().putInt("saved_call_volume", -1).apply()
+        }
+        if (dlMuted) { try { am.setParameters("Set_SpeechCall_DL_Mute=0") } catch (_: Exception) {}; dlMuted = false }
+        if (savedDtmfVol >= 0) { try { am.setStreamVolume(AudioManager.STREAM_DTMF, savedDtmfVol, 0) } catch (_: Exception) {}; savedDtmfVol = -1 }
+        if (speakerForced) { LineCall.setSpeaker(false); speakerForced = false }
+    }
+
+    /** After a crash during a call: put back a call volume that was saved but never restored (Talk.restoreLeftovers). */
+    fun restoreLeftovers(context: Context) {
+        val sp = context.getSharedPreferences("line_state", Context.MODE_PRIVATE)
+        val v = sp.getInt("saved_call_volume", -1)
+        if (v < 0 || status.value.active) return
+        val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        try { am.setParameters("Set_SpeechCall_DL_Mute=0") } catch (_: Exception) {}
+        try { am.setStreamVolume(AudioManager.STREAM_VOICE_CALL, v, 0) } catch (_: Exception) {}
+        sp.edit().putInt("saved_call_volume", -1).apply()
+        Thread { Root.restoreDtmfTone(context) }.start()
+    }
+}

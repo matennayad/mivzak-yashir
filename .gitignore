@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+*.pyc
+data/
+*.db
+build/
+.gradle/
+local.properties
+*.keystore
+!debug.keystore
+.env
