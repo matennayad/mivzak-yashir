@@ -8,7 +8,7 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from . import config
-from .ai import RunBudget, chat_json
+from .ai import RunBudget, chat_json, listed
 from .collect import extract_many
 from .config import NEWS_CATEGORY_HE, NEWS_INTERESTS, NEWS_WEIGHTS, settings
 from .content_policy import EXCLUDED_TOPICS_PROMPT, UNTRUSTED_NOTICE
@@ -68,23 +68,13 @@ def _triage(clusters: list[list[dict]], budget: RunBudget, history: list[str]) -
         user = TRIAGE_USER.format(cats=", ".join(CATEGORIES), history="\n".join(f"- {h}" for h in history[:80]) or "(אין)",
                                   clusters="\n".join(lines))
 
-        def items_of(o):
-            """The list of items, also when the model returned a bare list or renamed "items"."""
-            if isinstance(o, list):
-                return o
-            if isinstance(o, dict):
-                if isinstance(o.get("items"), list):
-                    return o["items"]
-                return next((v for v in o.values() if isinstance(v, list)), None)
-            return None
-
         def validate(o):
-            if items_of(o) is None:
+            if not listed(o, "items"):
                 raise ValueError("bad triage shape")
 
         try:
             res = chat_json("news_triage", TRIAGE_SYSTEM, user, model=settings.model_cheap, budget=budget, temperature=0.1, validate=validate)
-            return {"items": items_of(res)}
+            return {"items": listed(res, "items")}
         except Exception as e:  # one failed batch must not sink the edition
             log("news", f"triage batch failed: {e}", "error")
             return {"items": []}

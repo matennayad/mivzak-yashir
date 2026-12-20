@@ -10,6 +10,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import il.mivzak.yashir.admin.AdminState
 import il.mivzak.yashir.data.Prefs
 import il.mivzak.yashir.data.Store
 import il.mivzak.yashir.line.Module
@@ -24,9 +25,22 @@ fun SettingsScreen(nav: Nav) {
     val ver by Store.version.collectAsState()
     val storage = remember(ver) { store.storageBytes() }
     val editions = remember(ver) { store.editions().size }
+    val av by AdminState.version.collectAsState()
+    val isAdmin = remember(av) { AdminState.isAdmin(ctx) }
     Column(Modifier.fillMaxSize()) {
         TopBar("הגדרות", onBack = { nav.back() })
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 18.dp)) {
+            if (isAdmin) {
+                Group("ניהול")
+                Row(Modifier.fillMaxWidth().clickable { nav.go(Route.Admin) }.padding(vertical = 12.dp)) {
+                    Column(Modifier.weight(1f)) {
+                        Text("מסך ניהול", color = p.text, style = MaterialTheme.typography.titleMedium)
+                        Text("מצב השרת, הכנה ידנית, מכשירים ושיתוף לחבר", color = p.sub, style = MaterialTheme.typography.bodyMedium)
+                    }
+                    Text("פתיחה", color = p.action)
+                }
+            }
+
             Group("תצוגה")
             Choice("ערכת צבעים", listOf("לפי המכשיר", "בהירה", "כהה"), prefs.theme) { prefs.theme = it }
             Choice("גודל טקסט", listOf("קטן", "רגיל", "גדול", "גדול מאוד"), listOf(0.9f, 1f, 1.15f, 1.3f).indexOfFirst { it >= prefs.fontScale - 0.01f }.coerceAtLeast(0)) {
@@ -61,7 +75,7 @@ fun SettingsScreen(nav: Nav) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Logo(44.dp); Spacer(Modifier.width(12.dp))
                 Column {
-                    Text("מבזק ישיר 1.0.0", color = p.text, style = MaterialTheme.typography.titleMedium)
+                    Text("מבזק ישיר 1.1.0", color = p.text, style = MaterialTheme.typography.titleMedium)
                     Text("העיתון שלך. בלי אינטרנט.", color = p.sub, style = MaterialTheme.typography.bodyMedium)
                 }
             }

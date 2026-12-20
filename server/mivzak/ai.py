@@ -191,6 +191,17 @@ def chat_json(task: str, system: str, user: str, *, model: str | None = None, bu
     raise AIError(f"{task} failed: {last_err}")
 
 
+def listed(res, key: str) -> list:
+    """The list under `key` in a model answer, also when the model returned a bare list or renamed the key."""
+    if isinstance(res, list):
+        found = res
+    elif isinstance(res, dict):
+        found = res[key] if isinstance(res.get(key), list) else next((v for v in res.values() if isinstance(v, list)), [])
+    else:
+        found = []
+    return [x for x in found if isinstance(x, dict)]
+
+
 def usage_summary() -> dict:
     conn = connect()
     now = time.time()

@@ -9,7 +9,7 @@ import re
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-from .ai import RunBudget, chat_json
+from .ai import RunBudget, chat_json, listed
 from .collect import extract_many
 from .config import MAGAZINE_INTERESTS, MAGAZINE_WEIGHTS, settings
 from .content_policy import EXCLUDED_TOPICS_PROMPT, UNTRUSTED_NOTICE
@@ -113,7 +113,7 @@ def _score_all(cands: list[dict], budget: RunBudget) -> list[dict]:
     scored = []
     with ThreadPoolExecutor(max_workers=settings.ai_concurrency) as ex:
         for res in ex.map(run, batches):
-            for it in (res.get("items") or []) if isinstance(res, dict) else []:
+            for it in listed(res, "items"):
                 try:
                     c = by_id[int(it["id"])]
                 except Exception:
@@ -187,7 +187,7 @@ def _did_you_know(pool: list[dict], budget: RunBudget) -> list[dict]:
     except Exception:
         return []
     out = []
-    for f in (res.get("facts") or [])[:5]:
+    for f in listed(res, "facts")[:5]:
         ref = next((r for r in refs if r["n"] == f.get("source")), None)
         if f.get("fact") and ref and not seen_before("fact", f["fact"], days=3650, threshold=0.75):
             out.append({"fact": f["fact"], "explanation": f.get("explanation", ""), "refs": [ref]})
@@ -209,7 +209,7 @@ def _jokes(budget: RunBudget) -> list[dict]:
         return []
     by_id = {r["id"]: r for r in rows}
     out = []
-    for j in (res.get("jokes") or [])[:10]:
+    for j in listed(res, "jokes")[:10]:
         try:
             r = by_id[int(j["id"])]
         except Exception:
@@ -232,7 +232,7 @@ def _on_this_day(budget: RunBudget) -> list[dict]:
         return []
     by_id = {r["id"]: r for r in rows}
     out = []
-    for e in (res.get("events") or [])[:5]:
+    for e in listed(res, "events")[:5]:
         try:
             r = by_id[int(e["id"])]
         except Exception:

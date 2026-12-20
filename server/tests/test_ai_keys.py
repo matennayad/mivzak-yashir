@@ -76,3 +76,11 @@ def test_parse_repairs_hebrew_abbreviations(monkeypatch):
     assert o["items"][0]["headline_he"] == "צה״ל תקף בלבנון"
     assert o["items"][0]["event_key"] == "ארה״ב ואיראן"
     assert ai._parse_json('```json\n{"a": "ok"}\n```') == {"a": "ok"}
+
+
+def test_listed_accepts_every_shape(monkeypatch):
+    ai = _load(monkeypatch)
+    assert ai.listed({"items": [{"id": 1}]}, "items") == [{"id": 1}]
+    assert ai.listed([{"id": 1}, "junk"], "facts") == [{"id": 1}]
+    assert ai.listed({"results": [{"id": 2}]}, "items") == [{"id": 2}]
+    assert ai.listed("nothing", "items") == []

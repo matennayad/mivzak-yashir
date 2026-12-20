@@ -13,6 +13,7 @@ import android.os.Handler
 import android.os.Looper
 import android.telecom.Call
 import android.telecom.TelecomManager
+import il.mivzak.yashir.admin.AdminState
 import il.mivzak.yashir.data.Job
 import il.mivzak.yashir.data.Prefs
 import il.mivzak.yashir.data.Store
@@ -28,7 +29,7 @@ import kotlin.math.sqrt
  */
 object LineSession {
     enum class Phase { IDLE, PREPARING, DIALING, CONNECTING, REQUESTING, RECEIVING, DONE, FAILED, CANCELLED }
-    enum class Request { DAILY, NEWS, MAGAZINE, CREATE_JOB, JOB_STATUS, JOB_DOWNLOAD }
+    enum class Request { DAILY, NEWS, MAGAZINE, CREATE_JOB, JOB_STATUS, JOB_DOWNLOAD, ADMIN }
 
     data class Status(
         val phase: Phase = Phase.IDLE,
@@ -71,6 +72,7 @@ object LineSession {
     private var targetEdition = 0L
     private var wantedIndices: List<Int>? = null
     private var canHear = false
+    private var adminCmd = ""
 
     // silent mode (Talk.quiet / restoreVolume)
     private var savedVolume = -1
@@ -81,6 +83,13 @@ object LineSession {
     private fun set(f: (Status) -> Status) { status.value = f(status.value) }
 
     // ------------------------------------------------------------------ public API
+    /** Admin action over the line: [cmd] is the part after "88" (see server/mivzak/admin_line.py), e.g. "01" = status. */
+    fun startAdmin(context: Context, cmd: String) {
+        if (status.value.active) return
+        adminCmd = cmd
+        start(context, Request.ADMIN)
+    }
+
     fun start(context: Context, req: Request, job: Long = 0) {
         ctx = context.applicationContext
         if (status.value.active) return
@@ -201,6 +210,10 @@ object LineSession {
             }
             Request.JOB_STATUS -> send("60%06d#".format(jobNum))
             Request.JOB_DOWNLOAD -> send("61%06d#".format(jobNum))
+            Request.ADMIN -> {
+                set { it.copy(message = "שולח פעולת ניהול") }
+                send("88$adminCmd#")
+            }
         }
     }
 
@@ -267,7 +280,18 @@ object LineSession {
 
     private fun onControl(o: JSONObject) {
         when (o.optString("t")) {
-            "hello" -> sendRequest(o)
+            "hello" -> {
+                // Every login tells the app whether this phone is the admin phone (friends' phones never are).
+                AdminState.setAdmin(ctx, o.optBoolean("admin", false))
+                if (request == Request.ADMIN && !o.optBoolean("admin", false))
+                    return finish(Phase.FAILED, "למכשיר הזה אין הרשאת ניהול.")
+                sendRequest(o)
+            }
+            "admin" -> {
+                AdminState.saveResult(ctx, adminCmd, o)
+                val msg = o.optString("msg").ifEmpty { if (o.optBoolean("ok")) "בוצע." else "הפעולה לא בוצעה." }
+                finish(if (o.optBoolean("ok")) Phase.DONE else Phase.FAILED, msg)
+            }
             "job" -> {
                 val st = o.optString("status")
                 val eta = o.optLong("eta_sec", 300)
@@ -290,8 +314,8 @@ object LineSession {
             }
             "done" -> verifyAndFinish()
             "cancelled" -> finish(Phase.CANCELLED, "הקבלה בוטלה.")
-            "error" -> finish(Phase.FAILED, o.optString("msg", "שגיאה בשרת").ifEmpty { "שגיאה בשרת" } +
-                when (o.optString("code")) { "auth" -> ". בדקו את קוד המכשיר בהגדרות."; "rate" -> ""; else -> "" })
+            "error" -> { if (o.optString("code") == "not_admin") AdminState.setAdmin(ctx, false); finish(Phase.FAILED, o.optString("msg", "שגיאה בשרת").ifEmpty { "שגיאה בשרת" } +
+                when (o.optString("code")) { "auth" -> ". בדקו את קוד המכשיר בהגדרות."; "rate" -> ""; else -> "" }) }
             else -> finish(Phase.FAILED, "התקבלה תשובה לא מוכרת מהשרת.")
         }
     }
