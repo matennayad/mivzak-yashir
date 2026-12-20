@@ -37,6 +37,8 @@ def _startup() -> None:
         jobs.start_worker()
         from . import scheduler
         scheduler.start()
+        from . import yemot_check
+        yemot_check.run_in_background()
     if not settings.admin_password:
         log("app", "ADMIN_PASSWORD is not set: the admin UI is disabled", "warning")
 
