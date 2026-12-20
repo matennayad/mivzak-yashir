@@ -4,6 +4,8 @@ on:
   push:
     branches: [admin-in-app]
     paths: ["android/**", ".github/workflows/android.yml"]
+permissions:
+  contents: write
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -27,6 +29,13 @@ jobs:
           name: mivzak-yashir-apk
           path: mivzak-yashir-*.apk
           retention-days: 14
+      - name: Keep the APK on branch "apk" (artifact downloads are not reachable from every network)
+        run: |
+          f=$(ls mivzak-yashir-*.apk)
+          mkdir /tmp/apk && cp "$f" /tmp/apk/ && cd /tmp/apk
+          git init -q -b apk && git config user.name "github-actions" && git config user.email "github-actions@users.noreply.github.com"
+          git add "$f" && git commit -qm "$f from ${GITHUB_SHA::7}"
+          git push -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${GITHUB_REPOSITORY}.git" apk
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
