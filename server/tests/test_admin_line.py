@@ -119,3 +119,16 @@ def test_existing_database_gets_oldest_device_as_admin(monkeypatch):
     old.commit(); old.close()
     from mivzak import line
     assert line.is_admin("phone1") and not line.is_admin("other")
+
+
+def test_weather_over_the_line_for_any_device(monkeypatch):
+    line, wire = _env(monkeypatch)
+    _capture(line, monkeypatch)
+    from mivzak import weather
+    monkeypatch.setattr(weather, "lookup", lambda city: {"t": "weather", "ok": True, "city": city, "temp": 20, "code": 0, "day": True, "days": []})
+    line.add_device("phone1", "11112222")
+    line.add_device("friend1", "33334444")
+    f = Call(line, wire)
+    f.control("933334444")
+    o = f.control("89" + weather.encode_city("בני ברק"))
+    assert o["t"] == "weather" and o["city"] == "בני ברק" and o["temp"] == 20

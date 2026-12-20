@@ -14,6 +14,7 @@ import android.os.Looper
 import android.telecom.Call
 import android.telecom.TelecomManager
 import il.mivzak.yashir.admin.AdminState
+import il.mivzak.yashir.weather.WeatherState
 import il.mivzak.yashir.data.Job
 import il.mivzak.yashir.data.Prefs
 import il.mivzak.yashir.data.Store
@@ -29,7 +30,7 @@ import kotlin.math.sqrt
  */
 object LineSession {
     enum class Phase { IDLE, PREPARING, DIALING, CONNECTING, REQUESTING, RECEIVING, DONE, FAILED, CANCELLED }
-    enum class Request { DAILY, NEWS, MAGAZINE, CREATE_JOB, JOB_STATUS, JOB_DOWNLOAD, ADMIN }
+    enum class Request { DAILY, NEWS, MAGAZINE, CREATE_JOB, JOB_STATUS, JOB_DOWNLOAD, ADMIN, WEATHER }
 
     data class Status(
         val phase: Phase = Phase.IDLE,
@@ -73,6 +74,7 @@ object LineSession {
     private var wantedIndices: List<Int>? = null
     private var canHear = false
     private var adminCmd = ""
+    private var weatherCity = ""
 
     // silent mode (Talk.quiet / restoreVolume)
     private var savedVolume = -1
@@ -88,6 +90,14 @@ object LineSession {
         if (status.value.active) return
         adminCmd = cmd
         start(context, Request.ADMIN)
+    }
+
+    /** Weather for [city]: the name goes to the server as HB1 bytes, 3 digits each ("89<digits>#"). */
+    fun startWeather(context: Context, city: String) {
+        if (status.value.active || city.isBlank()) return
+        weatherCity = city.trim().take(30)
+        WeatherState.setCity(context, weatherCity)
+        start(context, Request.WEATHER)
     }
 
     fun start(context: Context, req: Request, job: Long = 0) {
@@ -216,6 +226,10 @@ object LineSession {
             }
             Request.JOB_STATUS -> send("60%06d#".format(jobNum))
             Request.JOB_DOWNLOAD -> send("61%06d#".format(jobNum))
+            Request.WEATHER -> {
+                set { it.copy(message = "מבקש את מזג האוויר") }
+                send("89" + Wire.hb1Encode(weatherCity).joinToString("") { "%03d".format(it.toInt() and 0xFF) } + "#")
+            }
             Request.ADMIN -> {
                 set { it.copy(message = "שולח פעולת ניהול") }
                 send("88$adminCmd#")
@@ -292,6 +306,10 @@ object LineSession {
                 if (request == Request.ADMIN && !o.optBoolean("admin", false))
                     return finish(Phase.FAILED, "למכשיר הזה אין הרשאת ניהול.")
                 sendRequest(o)
+            }
+            "weather" -> {
+                if (o.optBoolean("ok")) { WeatherState.save(ctx, o); finish(Phase.DONE, "מזג האוויר התקבל.") }
+                else finish(Phase.FAILED, o.optString("msg").ifEmpty { "מזג האוויר לא התקבל." })
             }
             "admin" -> {
                 AdminState.saveResult(ctx, adminCmd, o)

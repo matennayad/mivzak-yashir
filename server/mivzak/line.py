@@ -23,6 +23,7 @@ Commands (protocol v1):
                   8801 status · 8802 run daily · 8803 run on-demand news · 8804 collect now
                   8805 retry the last failed job · 8810 list devices · 8811 new friend device (code returned)
                   8812<n2> disable device n · 8813<n2> enable device n (n = position in the 8810 list)
+  89<city>        WEATHER: city as HB1 bytes, 3 digits per byte -> {"t":"weather",...} (weather.py)
 Every reply is a Yemot `read=` that plays the next file and waits for the next command.
 """
 from __future__ import annotations
@@ -364,6 +365,9 @@ def _dispatch(s: Session, d: str) -> str:
         total = len(wire.build_segments(ed))
         indices = list(range(idx[0] if idx else 0, total)) if mode == "0" else idx
         return _start(s, ed, "all", indices)
+    if d.startswith("89") and len(d) > 2:
+        from . import weather
+        return _control(s, weather.handle(d[2:]))
     if d.startswith("88") and len(d) >= 4:
         from . import admin_line
         if not is_admin(s.device):

@@ -34,6 +34,7 @@ sealed class Route {
     data object Setup : Route()
     data object Admin : Route()
     data object Share : Route()
+    data object Weather : Route()
 }
 
 class Nav(start: Route) {
@@ -54,7 +55,7 @@ fun MivzakApp(openTarget: String?) {
         val nav = remember { Nav(if (prefs.setupDone) Route.Home else Route.Setup) }
         val line by LineSession.status.collectAsState()
         LaunchedEffect(openTarget) { if (openTarget == "prepare") nav.go(Route.Prepare) }
-        LaunchedEffect(line.active) { if (line.active && line.request != LineSession.Request.ADMIN && nav.current !is Route.Receive && nav.current !is Route.Prepare) nav.go(Route.Receive) }
+        LaunchedEffect(line.active) { if (line.active && line.request !in setOf(LineSession.Request.ADMIN, LineSession.Request.WEATHER) && nav.current !is Route.Receive && nav.current !is Route.Prepare) nav.go(Route.Receive) }
         LaunchedEffect(Unit) { Store.get(ctx).cleanup(prefs.keepDays) }
         BackHandler(nav.stack.size > 1) { nav.back() }
         val tabs = listOf(Triple(Route.Home, "בית", Icons.Outlined.Home), Triple(Route.News, "חדשות", Icons.Outlined.Newspaper),
@@ -88,6 +89,7 @@ fun MivzakApp(openTarget: String?) {
                         Route.Setup -> SetupScreen(nav)
                         Route.Admin -> AdminScreen(nav)
                         Route.Share -> ShareScreen(nav)
+                        Route.Weather -> WeatherScreen(nav)
                     }
                 }
             }

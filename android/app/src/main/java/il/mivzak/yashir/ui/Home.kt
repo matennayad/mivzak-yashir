@@ -103,6 +103,8 @@ fun HomeScreen(nav: Nav) {
                 Spacer(Modifier.width(10.dp))
                 SecondaryButton("קבל מגזין", Modifier.weight(1f)) { LineSession.start(ctx, LineSession.Request.MAGAZINE); nav.go(Route.Receive) }
             }
+            Spacer(Modifier.height(10.dp))
+            SecondaryButton("מזג אוויר") { nav.go(Route.Weather) }
         }
         if (cont != null) item {
             SectionTitle("המשך קריאה")

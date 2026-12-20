@@ -84,6 +84,25 @@ object Wire {
         }
     }
 
+    /** Text -> HB1 bytes (the inverse of [hb1Decode]); used to send a city name over the line as digits. */
+    fun hb1Encode(text: String): ByteArray {
+        val out = ByteArrayOutputStream(text.length)
+        var i = 0
+        while (i < text.length) {
+            val cp = text.codePointAt(i)
+            val ch = text[i]
+            val extra = EXTRA.indexOf(ch)
+            when {
+                cp < 0x80 -> out.write(cp)
+                cp in 0x5D0..0x5EA -> out.write(cp - 0x4F0)
+                extra >= 0 && cp <= 0xFFFF -> out.write(0x80 + extra)
+                else -> { out.write(0xFF); out.write(String(Character.toChars(cp)).toByteArray(Charsets.UTF_8)) }
+            }
+            i += Character.charCount(cp)
+        }
+        return out.toByteArray()
+    }
+
     /** HB1: 0x00-0x7F ASCII, 0xE0-0xFA Hebrew letters, 0x80.. punctuation table, 0xFF + UTF-8 bytes. */
     fun hb1Decode(b: ByteArray): String {
         val sb = StringBuilder(b.size)
