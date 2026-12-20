@@ -58,7 +58,7 @@ TRIAGE_USER = """לפניך אשכולות ידיעות (כל אשכול הוא 
 
 def _triage(clusters: list[list[dict]], budget: RunBudget, history: list[str]) -> dict[int, dict]:
     out: dict[int, dict] = {}
-    batches = [list(enumerate(clusters))[i:i + 45] for i in range(0, len(clusters), 45)]
+    batches = [list(enumerate(clusters))[i:i + 20] for i in range(0, len(clusters), 20)]  # small: long Hebrew answers got cut off
 
     def run(batch):
         lines = []

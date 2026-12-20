@@ -171,7 +171,10 @@ def chat_json(task: str, system: str, user: str, *, model: str | None = None, bu
                     break  # try next model
                 data = r.json()
                 _record(task, m, data.get("usage") or {}, True, ms)
-                content = data["choices"][0]["message"].get("content") or ""
+                choice = data["choices"][0]
+                content = choice["message"].get("content") or ""
+                if choice.get("finish_reason") == "length":
+                    raise ValueError(f"answer cut off at max_tokens={max_tokens} ({len(content)} chars)")
                 obj = _parse_json(content)
                 if validate:
                     validate(obj)

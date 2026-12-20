@@ -97,7 +97,7 @@ def _candidates(days: int = 45) -> list[dict]:
 
 def _score_all(cands: list[dict], budget: RunBudget) -> list[dict]:
     history = recent_history_titles("magazine_story", 3650, 150)
-    batches = [cands[i:i + 40] for i in range(0, len(cands), 40)]
+    batches = [cands[i:i + 20] for i in range(0, len(cands), 20)]
 
     def run(batch):
         items = "\n".join(f"<source>#{c['id']} [{c['source_name']}] {c['title']} — {(c.get('summary') or '')[:300]}</source>" for c in batch)
