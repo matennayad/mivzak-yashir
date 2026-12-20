@@ -38,7 +38,7 @@ def safe_lines(text: str, own_host: str, own_secret: str) -> list[str]:
         k = key.strip().lower()
         if k == "api_link":
             out.append("api_link -> " + describe_link(val, own_host, own_secret))
-        elif any(s in k for s in SECRET_KEYS):
+        elif any(s in k for s in SECRET_KEYS) or k.startswith("api_add") or "k=" in val:
             out.append(f"{key.strip()}=(hidden)")
         else:
             out.append(f"{key.strip()}={val.strip()[:80]}")
@@ -60,6 +60,12 @@ def check(get=None) -> list[str]:
         j = r.json()
         st = j.get("responseStatus")
         out.append(f"token: {st}" + ("" if st == "OK" else f" ({str(j.get('message', ''))[:80]})"))
+        # Which system the token belongs to (its phone number), to compare with the number the app dials.
+        num = next((str(j[f]) for f in ("username", "systemNumber", "phone", "mainDid", "did") if j.get(f)), "")
+        if num:
+            out.append(f"token system number: {num}")
+        else:
+            out.append("token system fields: " + ", ".join(sorted(k for k in j if "token" not in k.lower()))[:200])
         if st != "OK":
             return out
     except Exception as e:  # noqa: BLE001

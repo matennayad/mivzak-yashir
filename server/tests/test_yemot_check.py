@@ -23,11 +23,12 @@ def test_check_hides_token_and_secrets(monkeypatch):
     def get(name, params):
         calls.append(name)
         if name == "GetSession":
-            return R({"responseStatus": "OK"})
-        return R({"responseStatus": "OK", "contents": "type=api\napi_link=https://other.app/yemot?k=S3CR3T\napi_token=zzz\n"})
+            return R({"responseStatus": "OK", "username": "0771234567"})
+        return R({"responseStatus": "OK", "contents": "type=api\napi_link=https://other.app/yemot?k=S3CR3T\napi_token=zzz\napi_add_0=k=S3CR3T\n"})
 
     out = yc.check(get)
     text = "\n".join(out)
     assert "TOK-ABC" not in text and "S3CR3T" not in text and "zzz" not in text
     assert "type=api" in text and "points here: no" in text and "secret matches: yes" in text
+    assert "0771234567" in text
     assert calls == ["GetSession", "GetTextFile"]
