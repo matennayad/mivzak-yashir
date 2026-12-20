@@ -145,6 +145,8 @@ CREATE INDEX IF NOT EXISTS rate_events_idx ON rate_events(subject, kind, ts);
 MIGRATIONS = [
     ("jobs", "device", "TEXT"),
     ("jobs", "num", "INTEGER"),
+    ("devices", "role", "TEXT NOT NULL DEFAULT 'user'"),   # 'admin' sees the admin screen in the app
+    ("devices", "label", "TEXT"),                          # free text, e.g. the friend's name
 ]
 
 _local = threading.local()
@@ -170,6 +172,9 @@ def connect(path: Path | None = None) -> sqlite3.Connection:
                     cols = {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
                     if col not in cols:
                         conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {definition}")
+                # First run with roles: the oldest device is the owner's phone, so it becomes the admin.
+                if not conn.execute("SELECT 1 FROM devices WHERE role='admin'").fetchone():
+                    conn.execute("UPDATE devices SET role='admin' WHERE id=(SELECT id FROM devices ORDER BY created_at LIMIT 1)")
                 conn.execute("DROP INDEX IF EXISTS idx_jobs_client")
                 conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS jobs_num ON jobs(num)")
                 conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS jobs_client_req ON jobs(device, client_request_id)")

@@ -294,11 +294,13 @@ def admin_settings(_: str = Depends(admin)) -> HTMLResponse:
              "urgency": "דחיפות", "curiosity": "סקרנות", "taste": "התאמה לטעם", "depth": "עומק", "originality": "מקוריות"}
     f1 = "".join(f"<label>{names[k]} <input name={k} type=number step=0.05 min=0 max=1 value={v}></label> " for k, v in nw.items())
     f2 = "".join(f"<label>{names[k]} <input name={k} type=number step=0.05 min=0 max=1 value={v}></label> " for k, v in mw.items())
-    devs = "".join(f"<tr><td>{e(d['id'])}</td><td>{'פעיל' if d['enabled'] else 'מושבת'}</td><td>{e(d['phones'] or '')}</td><td>{ts(d['last_seen'])}</td></tr>"
+    devs = "".join(f"<tr><td>{e(d['id'])}</td><td>{'פעיל' if d['enabled'] else 'מושבת'}</td><td>{e(d['phones'] or '')}</td><td>{ts(d['last_seen'])}</td>"
+                   f"<td>{'ניהול' if d['role'] == 'admin' else 'רגיל'} <form class=inline method=post action=/admin/devices/{e(d['id'])}/role>"
+                   f"<button>{'הפוך לרגיל' if d['role'] == 'admin' else 'הפוך למנהל'}</button></form></td></tr>"
                    for d in connect().execute("SELECT * FROM devices ORDER BY created_at"))
     return page("הגדרות", f"""<section><h2>משקלי דירוג חדשות</h2><form method=post action=/admin/weights/news>{f1}<input type=submit value=שמור></form></section>
 <section><h2>משקלי דירוג מגזין</h2><form method=post action=/admin/weights/magazine>{f2}<input type=submit value=שמור></form></section>
-<section><h2>מכשירים מורשים לקו</h2><table><tr><th>שם</th><th>מצב</th><th>מספרי טלפון מורשים</th><th>נראה לאחרונה</th></tr>{devs}</table>
+<section><h2>מכשירים מורשים לקו</h2><table><tr><th>שם</th><th>מצב</th><th>מספרי טלפון מורשים</th><th>נראה לאחרונה</th><th>הרשאה</th></tr>{devs}</table>
 <form method=post action=/admin/devices>שם <input name=device_id required pattern="[A-Za-z0-9_-]+"> קוד מכשיר (6-12 ספרות)
 <input name=key required pattern="[0-9]{{6,12}}"> מספרי טלפון (לא חובה, מופרדים בפסיק) <input name=phones> <input type=submit value="הוסף מכשיר"></form>
 <p class=muted>את אותו קוד מכשיר מזינים באפליקציה, בהגדרות התקשורת. השרת שומר רק תמצית מוצפנת של הקוד.</p></section>""")
@@ -318,6 +320,15 @@ async def admin_weights(which: str, request: Request, _: str = Depends(admin)) -
 def admin_device(device_id: str = Form(...), key: str = Form(...), phones: str = Form(""), _: str = Depends(admin)) -> RedirectResponse:
     line.add_device(device_id, key, [p.strip() for p in phones.split(",") if p.strip()])
     log("admin", f"device {device_id} added")
+    return RedirectResponse("/admin/settings", 303)
+
+
+@app.post("/admin/devices/{device_id}/role")
+def admin_device_role(device_id: str, _: str = Depends(admin)) -> RedirectResponse:
+    conn = connect()
+    conn.execute("UPDATE devices SET role=CASE role WHEN 'admin' THEN 'user' ELSE 'admin' END WHERE id=?", (device_id,))
+    conn.commit()
+    log("admin", f"device {device_id} role toggled")
     return RedirectResponse("/admin/settings", 303)
 
 

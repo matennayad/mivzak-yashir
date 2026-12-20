@@ -19,6 +19,10 @@ Commands (protocol v1):
   4<b2..>         resend only these damaged blocks of the current segment (as in Maane Yashir)
   0               CANCEL_REQUEST
   5               keep-alive (Maane Yashir compatible), answered with the idle prompt
+  88<op2>[args]   ADMIN (only for a device with role 'admin'), answered with {"t":"admin","op":..}:
+                  8801 status · 8802 run daily · 8803 run on-demand news · 8804 collect now
+                  8805 retry the last failed job · 8810 list devices · 8811 new friend device (code returned)
+                  8812<n2> disable device n · 8813<n2> enable device n (n = position in the 8810 list)
 Every reply is a Yemot `read=` that plays the next file and waits for the next command.
 """
 from __future__ import annotations
@@ -68,13 +72,39 @@ def key_hash(key: str) -> str:
     return hmac.new((settings.line_secret or "mivzak").encode(), key.encode(), hashlib.sha256).hexdigest()
 
 
-def add_device(device_id: str, key: str, phones: list[str] | None = None) -> None:
+def add_device(device_id: str, key: str, phones: list[str] | None = None, role: str | None = None, label: str = "") -> None:
     if not (key.isdigit() and 6 <= len(key) <= 12):
         raise ValueError("device key must be 6-12 digits")
     conn = connect()
-    conn.execute("INSERT OR REPLACE INTO devices(id, key_hash, phones, enabled, created_at) VALUES(?,?,?,1,?)",
-                 (device_id, key_hash(key), json.dumps(phones or []), time.time()))
+    if role is None:  # keep the role of a device that is re-added; the very first device is the admin
+        old = conn.execute("SELECT role FROM devices WHERE id=?", (device_id,)).fetchone()
+        first = not conn.execute("SELECT 1 FROM devices WHERE role='admin'").fetchone()
+        role = old["role"] if old else ("admin" if first else "user")
+    conn.execute("INSERT OR REPLACE INTO devices(id, key_hash, phones, enabled, created_at, role, label) VALUES(?,?,?,1,?,?,?)",
+                 (device_id, key_hash(key), json.dumps(phones or []), time.time(), role, label))
     conn.commit()
+
+
+def is_admin(device_id: str | None) -> bool:
+    import os
+    if not device_id:
+        return False
+    if device_id in [d.strip() for d in os.environ.get("ADMIN_DEVICES", "").split(",") if d.strip()]:
+        return True
+    r = connect().execute("SELECT role FROM devices WHERE id=? AND enabled=1", (device_id,)).fetchone()
+    return bool(r and r["role"] == "admin")
+
+
+def new_friend_device(label: str = "") -> tuple[str, str]:
+    """A new device for a friend: name friend1, friend2... and a random 8-digit code (shown once)."""
+    import secrets as _s
+    conn = connect()
+    n = 1
+    while conn.execute("SELECT 1 FROM devices WHERE id=?", (f"friend{n}",)).fetchone():
+        n += 1
+    code = "".join(_s.choice("0123456789") for _ in range(8))
+    add_device(f"friend{n}", code, role="user", label=label)
+    return f"friend{n}", code
 
 
 def check_device(key: str, phone: str) -> str | None:
@@ -299,7 +329,7 @@ def _dispatch(s: Session, d: str) -> str:
         s.device = dev
         latest = editions.latest("daily")
         return _control(s, {"t": "hello", "daily": latest["no"] if latest else None,
-                            "daily_date": latest["date"] if latest else None})
+                            "daily_date": latest["date"] if latest else None, "admin": is_admin(dev)})
     s.command = d[:2]
     if cmd in "123" and len(d) == 1:
         part = {"1": "all", "2": "news", "3": "magazine"}[cmd]
@@ -334,6 +364,11 @@ def _dispatch(s: Session, d: str) -> str:
         total = len(wire.build_segments(ed))
         indices = list(range(idx[0] if idx else 0, total)) if mode == "0" else idx
         return _start(s, ed, "all", indices)
+    if d.startswith("88") and len(d) >= 4:
+        from . import admin_line
+        if not is_admin(s.device):
+            return _control(s, {"t": "error", "code": "not_admin", "msg": "למכשיר הזה אין הרשאת ניהול"})
+        return _control(s, admin_line.handle(d[2:4], d[4:], s.device))
     if cmd == "8":
         return _send_next(s)
     if cmd == "4":

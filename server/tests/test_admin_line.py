@@ -1,0 +1,121 @@
+"""Admin over the phone line: role checks, status, friend codes, enable/disable. Simulated Yemot calls, no AI."""
+import os, sys, tempfile
+
+
+def _env(monkeypatch):
+    monkeypatch.setenv("MIVZAK_DATA_DIR", tempfile.mkdtemp())
+    monkeypatch.setenv("MIVZAK_NO_BACKGROUND", "1")
+    monkeypatch.setenv("LINE_SECRET", "t")
+    monkeypatch.delenv("YEMOT_TOKEN", raising=False)
+    monkeypatch.delenv("ADMIN_DEVICES", raising=False)
+    for m in [m for m in list(sys.modules) if m.startswith("mivzak")]:
+        del sys.modules[m]
+    from mivzak import line, wire
+    return line, wire
+
+
+class Call:
+    """One phone call against line.handle; decodes each control segment the server plays."""
+    n = 0
+
+    def __init__(self, line, wire):
+        Call.n += 1
+        self.line, self.wire, self.id, self.step = line, wire, f"c{Call.n}", 0
+        self.send(None)
+
+    def send(self, digits):
+        p = {"ApiCallId": self.id, "ApiPhone": "0500000000"}
+        if digits is not None:
+            self.step += 1
+            p[f"P{self.step}"] = digits
+        r = self.line.handle(p)
+        name = r.split("=")[1].split(".")[-1].removeprefix("f-")
+        self.last = name
+        return r
+
+    def control(self, digits):
+        self.send(digits)
+        data = self.line.fasttone_bytes[self.last]
+        meta, obj = self.wire.parse_segment(data)
+        return obj
+
+
+def _capture(line, monkeypatch):
+    line.fasttone_bytes = {}
+    real = line.fasttone.encode_bytes_wav
+
+    def enc(data, sym, only=None):
+        return real(data, sym, only)
+    orig_control = line._control
+
+    def control(s, obj, edition_no=0):
+        r = orig_control(s, obj, edition_no)
+        seg = line.wire.control_segment({"v": line.PROTOCOL_VERSION, **obj}, edition_no)
+        line.fasttone_bytes[r.split("=")[1].split(".")[-1].removeprefix("f-")] = seg.to_bytes()
+        return r
+    monkeypatch.setattr(line, "_control", control)
+
+
+def test_first_device_is_admin_and_sees_admin(monkeypatch):
+    line, wire = _env(monkeypatch)
+    _capture(line, monkeypatch)
+    line.add_device("phone1", "11112222")
+    line.add_device("friendX", "33334444")
+    c = Call(line, wire)
+    hello = c.control("911112222")
+    assert hello["t"] == "hello" and hello["admin"] is True
+    st = c.control("8801")
+    assert st["t"] == "admin" and st["ok"] and st["devices"] == 2 and "next_daily" in st
+
+    f = Call(line, wire)
+    hello = f.control("933334444")
+    assert hello["admin"] is False
+    no = f.control("8801")
+    assert no["t"] == "error" and no["code"] == "not_admin"
+
+
+def test_friend_code_list_disable(monkeypatch):
+    line, wire = _env(monkeypatch)
+    _capture(line, monkeypatch)
+    line.add_device("phone1", "11112222")
+    c = Call(line, wire)
+    c.control("911112222")
+    new = c.control("8811")
+    assert new["ok"] and new["id"] == "friend1" and len(new["code"]) == 8
+    lst = c.control("8810")
+    assert [d["id"] for d in lst["devices"]] == ["phone1", "friend1"] and lst["devices"][0]["admin"]
+    assert not c.control("881201")["ok"]          # the admin phone can't be disabled
+    assert c.control("881202")["ok"]
+    f = Call(line, wire)
+    assert f.control("9" + new["code"])["code"] == "auth"   # disabled
+    assert c.control("881302")["ok"]
+    f2 = Call(line, wire)
+    assert f2.control("9" + new["code"])["t"] == "hello"
+
+
+def test_admin_devices_env_and_migration(monkeypatch):
+    line, wire = _env(monkeypatch)
+    from mivzak.db import connect
+    conn = connect()
+    import time
+    conn.execute("INSERT INTO devices(id,key_hash,phones,enabled,created_at,role) VALUES('a','x','[]',1,?, 'user')", (time.time(),))
+    conn.commit()
+    assert not line.is_admin("a")
+    monkeypatch.setenv("ADMIN_DEVICES", "a")
+    assert line.is_admin("a")
+
+
+def test_existing_database_gets_oldest_device_as_admin(monkeypatch):
+    import sqlite3, time
+    d = tempfile.mkdtemp()
+    monkeypatch.setenv("MIVZAK_DATA_DIR", d)
+    for m in [m for m in list(sys.modules) if m.startswith("mivzak")]:
+        del sys.modules[m]
+    from mivzak.config import settings
+    old = sqlite3.connect(settings.db_path)
+    old.execute("CREATE TABLE devices (id TEXT PRIMARY KEY, key_hash TEXT NOT NULL, phones TEXT, enabled INTEGER NOT NULL DEFAULT 1, created_at REAL NOT NULL, last_seen REAL)")
+    old.execute("INSERT INTO devices VALUES('phone1','h','[]',1,?,NULL)", (time.time() - 100,))
+    old.execute("INSERT INTO devices VALUES('other','h2','[]',1,?,NULL)", (time.time(),))
+    old.commit(); old.close()
+    from mivzak import line
+    assert line.is_admin("phone1") and not line.is_admin("other")
