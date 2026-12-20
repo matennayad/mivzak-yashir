@@ -68,12 +68,23 @@ def _triage(clusters: list[list[dict]], budget: RunBudget, history: list[str]) -
         user = TRIAGE_USER.format(cats=", ".join(CATEGORIES), history="\n".join(f"- {h}" for h in history[:80]) or "(אין)",
                                   clusters="\n".join(lines))
 
+        def items_of(o):
+            """The list of items, also when the model returned a bare list or renamed "items"."""
+            if isinstance(o, list):
+                return o
+            if isinstance(o, dict):
+                if isinstance(o.get("items"), list):
+                    return o["items"]
+                return next((v for v in o.values() if isinstance(v, list)), None)
+            return None
+
         def validate(o):
-            if not isinstance(o, dict) or not isinstance(o.get("items"), list):
+            if items_of(o) is None:
                 raise ValueError("bad triage shape")
 
         try:
-            return chat_json("news_triage", TRIAGE_SYSTEM, user, model=settings.model_cheap, budget=budget, temperature=0.1, validate=validate)
+            res = chat_json("news_triage", TRIAGE_SYSTEM, user, model=settings.model_cheap, budget=budget, temperature=0.1, validate=validate)
+            return {"items": items_of(res)}
         except Exception as e:  # one failed batch must not sink the edition
             log("news", f"triage batch failed: {e}", "error")
             return {"items": []}
@@ -82,7 +93,7 @@ def _triage(clusters: list[list[dict]], budget: RunBudget, history: list[str]) -
         for res in ex.map(run, batches):
             for it in res.get("items", []):
                 try:
-                    out[int(it["id"])] = it
+                    out[int(str(it["id"]).strip().lstrip("#"))] = it
                 except Exception:
                     continue
     return out

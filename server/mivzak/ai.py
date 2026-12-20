@@ -77,19 +77,57 @@ def _record(task: str, model: str, usage: dict, ok: bool, ms: int) -> None:
     conn.commit()
 
 
+_HEB = "\u0590-\u05FF"
+# A plain " between two Hebrew letters is a Hebrew abbreviation (צה"ל, ארה"ב) that the model forgot to escape.
+_HEB_QUOTE = re.compile(rf'(?<=[{_HEB}])"(?=[{_HEB}])')
+_TRAILING_COMMA = re.compile(r",\s*([}\]])")
+JSON_HINT = '\nחשוב: ב-JSON, קיצורים בעברית כותבים עם ״ (גרשיים) ולא עם " רגיל, למשל צה״ל, ארה״ב.'
+
+
+def _repair(text: str) -> str:
+    return _TRAILING_COMMA.sub(r"\1", _HEB_QUOTE.sub("״", text))
+
+
 def _parse_json(text: str):
     text = text.strip()
     m = re.search(r"```(?:json)?\s*(.*?)```", text, re.S)
     if m:
         text = m.group(1).strip()
-    try:
-        return json.loads(text)
-    except json.JSONDecodeError:
-        start = min([i for i in (text.find("{"), text.find("[")) if i >= 0], default=-1)
-        if start >= 0:
-            end = max(text.rfind("}"), text.rfind("]"))
-            return json.loads(text[start:end + 1])
-        raise
+    start = min([i for i in (text.find("{"), text.find("[")) if i >= 0], default=-1)
+    end = max(text.rfind("}"), text.rfind("]"))
+    tries = [text, _repair(text)]
+    if start >= 0 and end > start:
+        tries += [text[start:end + 1], _repair(text[start:end + 1])]
+    err: json.JSONDecodeError | None = None
+    for t in tries:
+        try:
+            return json.loads(t)
+        except json.JSONDecodeError as e:
+            err = err or e
+    raise err
+
+
+_key_lock = threading.Lock()
+_active_key = 0  # index into _keys(); moves to the backup key when the first is rejected or out of quota
+
+
+def _keys() -> list[str]:
+    return [k for k in (settings.ai_api_key, settings.ai_api_key_2) if k] or ["proxy-injected"]
+
+
+def _key_failed(status: int, body: str) -> bool:
+    """Switch to the next key on an auth error or an exhausted quota. True when a switch happened."""
+    global _active_key
+    keys = _keys()
+    bad_key = status in (401, 403) or (status == 400 and "api key" in body.lower())
+    if not (bad_key or status == 429) or len(keys) < 2:
+        return False
+    with _key_lock:
+        if _active_key + 1 >= len(keys):
+            return False
+        _active_key += 1
+    log("ai", f"AI key {_active_key} failed (HTTP {status}), switching to backup key {_active_key + 1}", "warn")
+    return True
 
 
 def chat_json(task: str, system: str, user: str, *, model: str | None = None, budget: RunBudget | None = None,
@@ -104,12 +142,13 @@ def chat_json(task: str, system: str, user: str, *, model: str | None = None, bu
             _check_budget()
             t0 = time.time()
             try:
+                keys = _keys()
                 r = httpx.post(
                     settings.ai_base_url.rstrip("/") + "/chat/completions",
-                    headers={"Authorization": f"Bearer {settings.ai_api_key or 'proxy-injected'}"},
+                    headers={"Authorization": f"Bearer {keys[min(_active_key, len(keys) - 1)]}"},
                     json={
                         "model": m,
-                        "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
+                        "messages": [{"role": "system", "content": system + JSON_HINT}, {"role": "user", "content": user}],
                         "temperature": temperature,
                         "max_tokens": max_tokens,
                         "response_format": {"type": "json_object"},
@@ -117,6 +156,10 @@ def chat_json(task: str, system: str, user: str, *, model: str | None = None, bu
                     timeout=timeout,
                 )
                 ms = int((time.time() - t0) * 1000)
+                if r.status_code >= 400 and _key_failed(r.status_code, r.text):
+                    _record(task, m, {}, False, ms)
+                    last_err = AIError(f"{m}: HTTP {r.status_code} (key switched)")
+                    continue  # same model, backup key
                 if r.status_code == 429 or r.status_code >= 500:
                     _record(task, m, {}, False, ms)
                     last_err = AIError(f"{m}: HTTP {r.status_code} {r.text[:200]}")
@@ -135,9 +178,12 @@ def chat_json(task: str, system: str, user: str, *, model: str | None = None, bu
                 return obj
             except (BudgetExceeded,):
                 raise
-            except (httpx.HTTPError, json.JSONDecodeError, ValueError, KeyError) as e:
+            except (httpx.HTTPError, json.JSONDecodeError, ValueError, KeyError, TypeError, AttributeError) as e:
                 last_err = e
-                log("ai", f"{task} attempt with {m} failed: {e}", "warn")
+                around = ""
+                if isinstance(e, json.JSONDecodeError):
+                    around = " near: " + e.doc[max(0, e.pos - 60):e.pos + 20].replace("\n", " ")
+                log("ai", f"{task} attempt with {m} failed: {e}{around}", "warn")
                 continue
     raise AIError(f"{task} failed: {last_err}")
 
