@@ -169,7 +169,24 @@ public class LineCall extends InCallService {
 
     public static void setSpeaker(boolean on) {
         LineCall lc = instance;
-        if (lc != null) lc.setAudioRoute(on ? CallAudioState.ROUTE_SPEAKER : CallAudioState.ROUTE_WIRED_OR_EARPIECE);
+        if (lc == null) return;
+        // Turning the speaker off goes back to Bluetooth headphones when they are connected, not to the earpiece.
+        lc.setAudioRoute(on ? CallAudioState.ROUTE_SPEAKER : (bluetoothAvailable() ? CallAudioState.ROUTE_BLUETOOTH : CallAudioState.ROUTE_WIRED_OR_EARPIECE));
+    }
+
+    /** True when Bluetooth headphones are connected and can carry the call. */
+    public static boolean bluetoothAvailable() {
+        LineCall lc = instance;
+        CallAudioState s = lc == null ? null : lc.getCallAudioState();
+        return s != null && (s.getSupportedRouteMask() & CallAudioState.ROUTE_BLUETOOTH) != 0;
+    }
+
+    /** Sends the call's sound to the Bluetooth headphones. False when none are connected. */
+    public static boolean routeToBluetooth() {
+        LineCall lc = instance;
+        if (lc == null || !bluetoothAvailable()) return false;
+        lc.setAudioRoute(CallAudioState.ROUTE_BLUETOOTH);
+        return true;
     }
 
     private void showNotification() {

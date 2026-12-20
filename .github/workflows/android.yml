@@ -1,0 +1,35 @@
+name: android-apk
+on:
+  workflow_dispatch:
+  push:
+    branches: [admin-in-app]
+    paths: ["android/**", ".github/workflows/android.yml"]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: "17" }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: "8.14.3" }
+      - name: Unit tests (decoder + wire format)
+        working-directory: android
+        run: gradle --no-daemon testDebugUnitTest
+      - name: Release APK (signed with the repo key, installs over 1.0.0)
+        working-directory: android
+        run: gradle --no-daemon assembleRelease
+      - name: Rename
+        run: cp android/app/build/outputs/apk/release/app-release.apk mivzak-yashir-$(grep -oP 'versionName = "\K[^"]+' android/app/build.gradle.kts).apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mivzak-yashir-apk
+          path: mivzak-yashir-*.apk
+          retention-days: 14
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: build-reports
+          path: android/app/build/reports/
+          retention-days: 7

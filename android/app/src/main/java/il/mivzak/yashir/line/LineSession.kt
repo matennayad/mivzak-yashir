@@ -158,8 +158,14 @@ object LineSession {
         set { it.copy(phase = Phase.REQUESTING, message = "מתחבר לשרת") }
         startListening()
         val p = Prefs(ctx)
-        if (canHear && p.silent) quiet() else {
-            // Without permission to hear the call: the tones are picked up by the microphone, so the speaker must be on.
+        if (canHear) {
+            // The tones are read from the call itself, so the sound can go anywhere: to Bluetooth headphones when
+            // they are connected (beeps included), otherwise silent mode or the normal earpiece.
+            if (LineCall.routeToBluetooth()) { if (p.silent) quietKeepRoute() }
+            else if (p.silent) quiet()
+        } else {
+            // Without permission to hear the call: the tones are picked up by the microphone, so the speaker must be on,
+            // even when Bluetooth headphones are connected.
             LineCall.setSpeaker(true); speakerForced = true
         }
         val suffix = p.number.substringAfter(",", "")
@@ -412,6 +418,12 @@ object LineSession {
         try { if (savedDtmfVol < 0) savedDtmfVol = am.getStreamVolume(AudioManager.STREAM_DTMF); am.setStreamVolume(AudioManager.STREAM_DTMF, 0, 0) } catch (_: Exception) {}
         try { am.setParameters("Set_SpeechCall_DL_Mute=1"); dlMuted = true } catch (_: Exception) {}
         if (LineCall.speakerOn()) LineCall.setSpeaker(false)
+    }
+
+    /** Silent mode while the sound goes to Bluetooth headphones: only the keypad tones are muted, the route stays. */
+    private fun quietKeepRoute() {
+        val am = am()
+        try { if (savedDtmfVol < 0) savedDtmfVol = am.getStreamVolume(AudioManager.STREAM_DTMF); am.setStreamVolume(AudioManager.STREAM_DTMF, 0, 0) } catch (_: Exception) {}
     }
 
     /** Always runs at the end (success, error, cancel, disconnect): the phone's audio is left as it was. */
