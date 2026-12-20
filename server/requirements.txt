@@ -1,0 +1,14 @@
+APScheduler==3.11.3
+beautifulsoup4==4.15.0
+brotli==1.2.1
+fastapi==0.168.3
+feedparser==6.0.14
+httpx==0.29.0
+lxml==6.2.1
+pydantic==2.14.4
+python-multipart==0.0.37
+RapidFuzz==4.0.1
+trafilatura==2.4.0
+uvicorn==0.58.0
+zstandard==0.26.0
+tzdata==2025.3
