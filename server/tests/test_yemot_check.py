@@ -31,4 +31,4 @@ def test_check_hides_token_and_secrets(monkeypatch):
     assert "TOK-ABC" not in text and "S3CR3T" not in text and "zzz" not in text
     assert "type=api" in text and "points here: no" in text and "secret matches: yes" in text
     assert "0771234567" in text
-    assert calls == ["GetSession", "GetTextFile"]
+    assert calls == ["GetSession", "GetTextFile", "GetTextFile"]

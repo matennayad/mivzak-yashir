@@ -70,11 +70,11 @@ def check(get=None) -> list[str]:
             return out
     except Exception as e:  # noqa: BLE001
         return out + [f"token check failed: {type(e).__name__}"]
-    for e in dict.fromkeys([ext, "6"]):
-        if not e:
-            continue
+    for e in dict.fromkeys(["", ext, "6"]):
+        what = f"ivr2:{e}/ext.ini" if e else "ivr2:/ext.ini"
+        e = e or "root"
         try:
-            r = get("GetTextFile", {"token": tok, "what": f"ivr2:{e}/ext.ini"})
+            r = get("GetTextFile", {"token": tok, "what": what})
             j = r.json()
             if j.get("responseStatus") != "OK":
                 out.append(f"ext {e}: no ext.ini ({str(j.get('message', ''))[:80]})")
