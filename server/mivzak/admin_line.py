@@ -95,4 +95,35 @@ def _handle(op: str, args: str) -> dict:
         conn.execute("UPDATE devices SET enabled=? WHERE id=?", (1 if op == "13" else 0, d["id"]))
         conn.commit()
         return {"ok": True, "msg": f"{d['id']} {'הופעל' if op == '13' else 'הושבת'}"}
+    if op == "14":
+        return _add_device(args)
     return {"ok": False, "msg": "פעולת ניהול לא מוכרת"}
+
+
+def _add_device(args: str) -> dict:
+    """8814<LL><code><PP><phone><name>: LL/PP = 2-digit lengths, name = HB1 bytes, 3 digits each (may be empty).
+    Adds a regular (non-admin) device; never replaces an existing name or code."""
+    from .line import add_device, check_device_any
+    from .weather import decode_city
+    try:
+        ll = int(args[:2]); code = args[2:2 + ll]; rest = args[2 + ll:]
+        pp = int(rest[:2]); phone = rest[2:2 + pp]; name_digits = rest[2 + pp:]
+    except ValueError:
+        return {"ok": False, "msg": "הנתונים לא התקבלו נכון"}
+    if not (code.isdigit() and 6 <= len(code) <= 12 and len(code) == ll):
+        return {"ok": False, "msg": "הקוד צריך להיות 6 עד 12 ספרות"}
+    if phone and not (phone.isdigit() and 9 <= len(phone) <= 10 and len(phone) == pp):
+        return {"ok": False, "msg": "מספר הפלאפון לא תקין"}
+    try:
+        name = decode_city(name_digits).strip()[:20] if name_digits else ""
+    except ValueError:
+        return {"ok": False, "msg": "השם לא התקבל נכון"}
+    if not name:
+        from .line import next_friend_name
+        name = next_friend_name()
+    if connect().execute("SELECT 1 FROM devices WHERE id=?", (name,)).fetchone():
+        return {"ok": False, "msg": f"השם {name} כבר קיים, בחרו שם אחר"}
+    if check_device_any(code):
+        return {"ok": False, "msg": "הקוד הזה כבר בשימוש, בחרו קוד אחר"}
+    add_device(name, code, [phone] if phone else [], role="user", label=name)
+    return {"ok": True, "id": name, "msg": f"{name} נוסף" + (f" לפלאפון {phone}" if phone else "")}

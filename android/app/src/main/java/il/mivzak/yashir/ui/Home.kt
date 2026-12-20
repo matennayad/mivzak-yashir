@@ -98,11 +98,12 @@ fun HomeScreen(nav: Nav) {
                 LineSession.start(ctx, LineSession.Request.DAILY); nav.go(Route.Receive)
             }
             Spacer(Modifier.height(10.dp))
-            Row {
+            // Preparing news on request is the admin phone's; friends get the ready edition, the magazine and the weather.
+            if (il.mivzak.yashir.admin.AdminState.isAdmin(ctx)) Row {
                 SecondaryButton(if (job != null && job.status != "ready") "מעקב אחר ההכנה" else "הכן לי חדשות", Modifier.weight(1f)) { nav.go(Route.Prepare) }
                 Spacer(Modifier.width(10.dp))
                 SecondaryButton("קבל מגזין", Modifier.weight(1f)) { LineSession.start(ctx, LineSession.Request.MAGAZINE); nav.go(Route.Receive) }
-            }
+            } else SecondaryButton("קבל מגזין") { LineSession.start(ctx, LineSession.Request.MAGAZINE); nav.go(Route.Receive) }
             Spacer(Modifier.height(10.dp))
             SecondaryButton("מזג אוויר") { nav.go(Route.Weather) }
         }

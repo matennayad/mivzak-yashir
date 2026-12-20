@@ -23,6 +23,7 @@ Commands (protocol v1):
                   8801 status · 8802 run daily · 8803 run on-demand news · 8804 collect now
                   8805 retry the last failed job · 8810 list devices · 8811 new friend device (code returned)
                   8812<n2> disable device n · 8813<n2> enable device n (n = position in the 8810 list)
+                  8814<LL><code><PP><phone><name HB1> add a regular device (admin_line._add_device)
   89<city>        WEATHER: city as HB1 bytes, 3 digits per byte -> {"t":"weather",...} (weather.py)
 Every reply is a Yemot `read=` that plays the next file and waits for the next command.
 """
@@ -96,16 +97,29 @@ def is_admin(device_id: str | None) -> bool:
     return bool(r and r["role"] == "admin")
 
 
-def new_friend_device(label: str = "") -> tuple[str, str]:
-    """A new device for a friend: name friend1, friend2... and a random 8-digit code (shown once)."""
-    import secrets as _s
+def next_friend_name() -> str:
     conn = connect()
     n = 1
     while conn.execute("SELECT 1 FROM devices WHERE id=?", (f"friend{n}",)).fetchone():
         n += 1
+    return f"friend{n}"
+
+
+def new_friend_device(label: str = "") -> tuple[str, str]:
+    """A new device for a friend: name friend1, friend2... and a random 8-digit code (shown once)."""
+    import secrets as _s
+    name = next_friend_name()
     code = "".join(_s.choice("0123456789") for _ in range(8))
-    add_device(f"friend{n}", code, role="user", label=label)
-    return f"friend{n}", code
+    while check_device_any(code):
+        code = "".join(_s.choice("0123456789") for _ in range(8))
+    add_device(name, code, role="user", label=label)
+    return name, code
+
+
+def check_device_any(key: str) -> bool:
+    """Is this code already used by any device (enabled or not)?"""
+    h = key_hash(key)
+    return any(hmac.compare_digest(r["key_hash"], h) for r in connect().execute("SELECT key_hash FROM devices"))
 
 
 def check_device(key: str, phone: str) -> str | None:
@@ -353,6 +367,9 @@ def _dispatch(s: Session, d: str) -> str:
             return _read(s, [])  # keep-alive
         if len(d) != 7:
             return _control(s, {"t": "error", "code": "format"})
+        if s.device and not is_admin(s.device):
+            # Friends' phones get the ready editions and the weather; preparing news on request is the admin's.
+            return _control(s, {"t": "error", "code": "not_admin", "msg": "בקשת הכנה זמינה רק בטלפון הניהול. המהדורה המוכנה ומזג האוויר זמינים תמיד"})
         dev = s.device or "open"
         existing = connect().execute("SELECT 1 FROM jobs WHERE device=? AND client_request_id=?", (dev, d[1:])).fetchone()
         if not existing and (rate_hit(dev, "job", record=False) or rate_hit(dev, "job_day", record=False)):

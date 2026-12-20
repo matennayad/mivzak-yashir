@@ -149,3 +149,34 @@ def test_person_without_app_hears_why(monkeypatch):
     line.handle(dict(call, ApiCallId="human2"))
     bad = line.handle({"ApiCallId": "human2", "ApiPhone": "0500000000", "P1": "9123456"})
     assert ".t-קוד המכשיר שגוי" in bad and bad.startswith("read=f-")
+
+
+def test_add_device_over_the_line_and_friend_limits(tmp_path, monkeypatch):
+    from mivzak import admin_line, line, weather
+    c = line.connect()
+    c.execute("DELETE FROM devices WHERE id IN ('boss','יוסי') OR id LIKE 'friend%'")
+    c.execute("DELETE FROM devices WHERE key_hash IN (?,?,?)", tuple(line.key_hash(k) for k in ("11112222", "33334444", "55556666")))
+    c.commit()
+    line.add_device("boss", "11112222", role="admin")
+    name = weather.encode_city("יוסי")
+    r = admin_line.handle("14", "08" + "33334444" + "10" + "0501234567" + name, "boss")
+    assert r["ok"] and r["id"] == "יוסי"
+    assert line.check_device("33334444", "0501234567") == "יוסי"
+    assert line.check_device("33334444", "0509999999") is None       # other phone
+    assert not line.is_admin("יוסי")
+    again = admin_line.handle("14", "08" + "33334444" + "00" + name, "boss")
+    assert not again["ok"]                                              # same name
+    dup = admin_line.handle("14", "08" + "11112222" + "00", "boss")
+    assert not dup["ok"] and "בשימוש" in dup["msg"]                    # code taken
+    auto = admin_line.handle("14", "08" + "55556666" + "00", "boss")
+    assert auto["ok"] and auto["id"].startswith("friend")
+    bad = admin_line.handle("14", "03" + "123" + "00", "boss")
+    assert not bad["ok"]
+    # a friend may not create jobs over the line
+    line._sessions.clear()
+    call = {"ApiCallId": "fr1", "ApiPhone": "0501234567"}
+    line.handle(dict(call))
+    line.handle({**call, "P1": "933334444"})
+    r = line.handle({**call, "P2": "5123456"})
+    assert r.startswith("read=f-")
+    assert not line.connect().execute("SELECT 1 FROM jobs WHERE device='יוסי'").fetchone()

@@ -100,6 +100,14 @@ object LineSession {
         start(context, Request.ADMIN)
     }
 
+    /** Adds a regular device over the line (8814): code, optional phone, optional name. */
+    fun startAddDevice(context: Context, name: String, phone: String, code: String) {
+        if (status.value.active) return
+        AdminState.setPending(context, code, phone)
+        val nameDigits = Wire.hb1Encode(name.trim().take(20)).joinToString("") { "%03d".format(it.toInt() and 0xFF) }
+        startAdmin(context, "14" + "%02d".format(code.length) + code + "%02d".format(phone.length) + phone + nameDigits)
+    }
+
     /** Weather for [city]: the name goes to the server as HB1 bytes, 3 digits each ("89<digits>#"). */
     fun startWeather(context: Context, city: String) {
         if (status.value.active || city.isBlank()) return

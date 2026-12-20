@@ -85,10 +85,10 @@ fun AdminScreen(nav: Nav) {
             Spacer(Modifier.height(8.dp))
             SecondaryButton("טעינת רשימת המכשירים", enabled = !busy) { run("10") }
 
-            SectionTitle("שיתוף לחבר", p.action)
+            SectionTitle("חברים", p.action)
             Text("החבר מקבל את האפליקציה וקוד מכשיר משלו. אצלו אין מסך ניהול.", color = p.sub, style = MaterialTheme.typography.bodyMedium)
             Spacer(Modifier.height(8.dp))
-            PrimaryButton("שיתוף האפליקציה לחבר") { nav.go(Route.Share) }
+            PrimaryButton("הוספת חבר ושיתוף האפליקציה") { nav.go(Route.Share) }
             Spacer(Modifier.height(30.dp))
         }
     }
@@ -161,7 +161,7 @@ private fun DevicesList(o: JSONObject, busy: Boolean, toggle: (Int, Boolean) -> 
     }
 }
 
-/** Share with a friend: a new device code from the server, then the APK and the details through Android's share sheet. */
+/** Share with a friend: add the friend's phone over the line (name, phone, code), then send the APK and the details. */
 @Composable
 fun ShareScreen(nav: Nav) {
     val ctx = LocalContext.current
@@ -171,23 +171,38 @@ fun ShareScreen(nav: Nav) {
     val friend = remember(av) { AdminState.result(ctx, "friend")?.takeIf { it.optBoolean("ok") && it.optString("code").isNotEmpty() } }
     val number = remember { Prefs(ctx).number }
     val details = friend?.let { shareText(number, it.optString("code")) }
+    var name by remember { mutableStateOf("") }
+    var phone by remember { mutableStateOf("") }
+    var code by remember { mutableStateOf((1..8).map { (0..9).random() }.joinToString("")) }
+    val phoneOk = phone.isEmpty() || phone.length in 9..10
+    val codeOk = code.length in 6..12
 
     Column(Modifier.fillMaxSize()) {
-        TopBar("שיתוף לחבר", onBack = { nav.back() })
+        TopBar("הוספת חבר ושיתוף", onBack = { nav.back() })
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 18.dp)) {
-            Step(1, "קוד מכשיר לחבר", "שיחה קצרה לקו יוצרת לחבר קוד משלו. את הקוד שלך לא שולחים.")
+            Step(1, "פרטי החבר", "הטלפון יתקשר לקו וירשום את החבר בשרת. אם תכתבו פלאפון, הקוד יעבוד רק ממנו.")
+            OutlinedTextField(name, { name = it.take(20) }, Modifier.fillMaxWidth(), singleLine = true, label = { Text("שם") })
+            Spacer(Modifier.height(6.dp))
+            OutlinedTextField(phone, { phone = it.filter(Char::isDigit).take(10) }, Modifier.fillMaxWidth(), singleLine = true,
+                label = { Text("פלאפון (לא חובה)") }, isError = !phoneOk,
+                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Phone))
+            Spacer(Modifier.height(6.dp))
+            OutlinedTextField(code, { code = it.filter(Char::isDigit).take(12) }, Modifier.fillMaxWidth(), singleLine = true,
+                label = { Text("קוד (6 עד 12 ספרות)") }, isError = !codeOk,
+                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Number))
+            Spacer(Modifier.height(10.dp))
+            PrimaryButton("הוספה בחיוג", enabled = !line.active && phoneOk && codeOk) { LineSession.startAddDevice(ctx, name, phone, code) }
             AdminLineStatus()
             if (friend != null) {
                 Card {
-                    Text("הקוד של ${friend.optString("id")}", color = p.sub, style = MaterialTheme.typography.bodyMedium)
-                    Text(friend.optString("code"), color = p.text, style = MaterialTheme.typography.headlineMedium)
+                    Text("נרשם: ${friend.optString("id")}" + friend.optString("phone").let { if (it.isNotEmpty()) ", פלאפון $it" else "" },
+                        color = p.sub, style = MaterialTheme.typography.bodyMedium)
+                    Text("קוד: " + friend.optString("code"), color = p.text, style = MaterialTheme.typography.titleLarge)
                 }
-                Spacer(Modifier.height(8.dp))
-                SecondaryButton("קוד חדש לחבר אחר", enabled = !line.active) { LineSession.startAdmin(ctx, "11") }
-            } else PrimaryButton("יצירת קוד לחבר", enabled = !line.active) { LineSession.startAdmin(ctx, "11") }
+            }
 
             Spacer(Modifier.height(18.dp))
-            Step(2, "שליחה", "האפליקציה עצמה והפרטים (מספר הקו והקוד) נשלחים יחד, בכל דרך שיש בטלפון, למשל בלוטות׳.")
+            Step(2, "שליחה", "האפליקציה והפרטים, מספר הקו והקוד, נשלחים יחד בכל דרך שיש בטלפון, למשל בלוטות׳.")
             PrimaryButton("שליחת האפליקציה והפרטים", enabled = details != null) { shareApk(ctx, details ?: "") }
             Spacer(Modifier.height(8.dp))
             SecondaryButton("העתקת הפרטים בלבד", enabled = details != null) {
@@ -195,7 +210,7 @@ fun ShareScreen(nav: Nav) {
                 Toast.makeText(ctx, "הפרטים הועתקו", Toast.LENGTH_SHORT).show()
             }
             Spacer(Modifier.height(18.dp))
-            Text("אצל החבר: מתקינים את האפליקציה, ובהגדרה הראשונית כותבים את מספר הקו ואת הקוד. מסך הניהול לא יופיע אצלו, והשרת לא מקבל ממנו פעולות ניהול.",
+            Text("אצל החבר: מתקינים את האפליקציה, ובהגדרה הראשונית כותבים את מספר הקו ואת הקוד. אצלו אין מסך ניהול ואין בקשות הכנה, רק המהדורה המוכנה, המגזין ומזג האוויר.",
                 color = p.sub, style = MaterialTheme.typography.bodyMedium)
             Spacer(Modifier.height(30.dp))
         }

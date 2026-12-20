@@ -26,8 +26,11 @@ object AdminState {
 
     /** cmd = the two digits after "88" (01 status, 10 devices, 11 new friend code...). */
     fun saveResult(ctx: Context, cmd: String, o: JSONObject) {
-        val key = when (cmd.take(2)) { "01" -> "status"; "10" -> "devices"; "11" -> "friend"; else -> "last" }
-        sp(ctx).edit().putString(key, o.toString()).putLong("${key}_at", System.currentTimeMillis()).apply()
+        val key = when (cmd.take(2)) { "01" -> "status"; "10" -> "devices"; "11", "14" -> "friend"; else -> "last" }
+        // A device added by hand (14): the server never sends the code back, so keep the one that was typed.
+        val obj = if (cmd.take(2) == "14" && o.optBoolean("ok")) JSONObject(o.toString()).put("code", pendingCode(ctx)).put("phone", pendingPhone(ctx)) else o
+        sp(ctx).edit().putString(key, obj.toString()).putLong("${key}_at", System.currentTimeMillis()).apply()
+        if (cmd.take(2) == "14" && o.optBoolean("ok")) sp(ctx).edit().remove("devices").apply()
         if (key == "last" && cmd.take(2) in setOf("12", "13")) sp(ctx).edit().remove("devices").apply() // list changed
         version.value++
     }
@@ -35,6 +38,11 @@ object AdminState {
     fun result(ctx: Context, key: String): JSONObject? = sp(ctx).getString(key, null)?.let { runCatching { JSONObject(it) }.getOrNull() }
 
     fun resultAt(ctx: Context, key: String): Long = sp(ctx).getLong("${key}_at", 0)
+
+    /** The device being added (8814): its code and phone stay on this phone only, to put them in the share text. */
+    fun setPending(ctx: Context, code: String, phone: String) { sp(ctx).edit().putString("pending_code", code).putString("pending_phone", phone).apply() }
+    private fun pendingCode(ctx: Context) = sp(ctx).getString("pending_code", "") ?: ""
+    private fun pendingPhone(ctx: Context) = sp(ctx).getString("pending_phone", "") ?: ""
 
     fun clearFriend(ctx: Context) { sp(ctx).edit().remove("friend").remove("friend_at").apply(); version.value++ }
 }
