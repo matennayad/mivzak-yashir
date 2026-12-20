@@ -114,6 +114,8 @@ fun WeatherScreen(nav: Nav) {
             if (line.request == LineSession.Request.WEATHER && line.phase != Phase.IDLE && line.phase != Phase.DONE) {
                 Spacer(Modifier.height(8.dp))
                 Text(line.message, color = if (line.phase == Phase.FAILED) p.error else p.sub, style = MaterialTheme.typography.bodyMedium)
+                EntryPanel()
+                if (line.active) { Spacer(Modifier.height(6.dp)); SecondaryButton("ביטול") { LineSession.cancel() } }
             }
             Spacer(Modifier.height(16.dp))
             if (w == null) {

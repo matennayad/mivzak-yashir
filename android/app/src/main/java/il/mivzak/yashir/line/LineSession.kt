@@ -49,6 +49,11 @@ object LineSession {
         val verified: Boolean = false,
         val job: Job? = null,
         val action: String = "",
+        /** Entering the line by hand, as in Maane Yashir: 1 = at the line (before the extension), 2 = at the extension
+         *  (before the login), 0 = not entering. While > 0 the call is audible and the screen shows the entry buttons. */
+        val entry: Int = 0,
+        val adWaiting: Boolean = false,
+        val entryFailed: Boolean = false,
     ) {
         val active get() = phase in setOf(Phase.PREPARING, Phase.DIALING, Phase.CONNECTING, Phase.REQUESTING, Phase.RECEIVING)
     }
@@ -81,6 +86,9 @@ object LineSession {
     private var savedDtmfVol = -1
     private var dlMuted = false
     private var speakerForced = false
+    private var entryAudible = false
+    private var helloSeen = false
+    private var loginAt = 0L
 
     private fun set(f: (Status) -> Status) { status.value = f(status.value) }
 
@@ -109,6 +117,7 @@ object LineSession {
         if (ctx.checkSelfPermission(Manifest.permission.CALL_PHONE) != PackageManager.PERMISSION_GRANTED)
             return fail("חסרה הרשאה לחיוג. אפשר לתת אותה במסך ההגדרה.", "setup")
         request = req; jobNum = job; targetEdition = 0; wantedIndices = null
+        entryAudible = false; helloSeen = false; loginAt = 0
         canHear = Module.canHear(ctx)
         status.value = Status(Phase.PREPARING, req, "מכין את החיוג", startedAt = System.currentTimeMillis(), silent = canHear && p.silent)
         LineCall.lineNumber = p.number
@@ -144,6 +153,49 @@ object LineSession {
 
     fun reset() { if (!status.value.active) status.value = Status() }
 
+    /** "המשך": at the line, presses the extension; at the extension, logs in and the data part starts. */
+    fun entryContinue() {
+        val s = status.value
+        if (!s.active || s.entry == 0 || LineCall.line == null) return
+        val p = Prefs(ctx)
+        val suffix = p.number.substringAfter(",", "")
+        if (s.entry == 1) {
+            LineCall.dtmf(suffix, null)
+            set { it.copy(entry = 2, adWaiting = false, entryFailed = false, message = "נכנסים לשלוחה $suffix. אם יש בה פרסומת, חכו שתיגמר ואז לחצו המשך.") }
+        } else {
+            set { it.copy(entry = 0, adWaiting = false, entryFailed = false, message = "מתחבר לשרת") }
+            beginData()
+            helloSeen = false
+            send("9" + p.deviceKey + "#")
+            loginAt = commandAt
+            val at = loginAt
+            ui.postDelayed({ checkLogin(at) }, 12000)
+        }
+    }
+
+    /** "יש פרסומת": only tells the person to wait; nothing is pressed. */
+    fun entryAd() {
+        if (status.value.entry == 0) return
+        set { it.copy(adWaiting = true, message = "מחכים שהפרסומת תיגמר. כשהיא נגמרת לחצו המשך, ואם מבקשים להקיש 1 לחצו הקש 1.") }
+    }
+
+    /** "הקש 1": for "press 1 when the ad is over" (a long press, as in Maane Yashir). */
+    fun entryPressOne() {
+        if (status.value.entry == 0 || LineCall.line == null) return
+        LineCall.dtmf("L1", null)
+        set { it.copy(adWaiting = false, message = "הוקש 1. כשהפרסומת נגמרת לחצו המשך.") }
+    }
+
+    /** No answer from the server after the login: most likely an ad or a menu was still playing. Back to step 2. */
+    private fun checkLogin(at: Long) {
+        val s = status.value
+        if (!s.active || helloSeen || loginAt != at || s.entry != 0 || s.segmentsDone > 0) return
+        if (current?.blocks?.any { it != null } == true) return   // data is arriving
+        stopCapture()
+        entryAudio()
+        set { it.copy(entry = 2, entryFailed = true, message = "הכניסה לשרת לא הצליחה. אולי עוד יש פרסומת או תפריט בשלוחה? כשהם נגמרים לחצו המשך.") }
+    }
+
     // ------------------------------------------------------------------ call events (from LineCall)
     @JvmStatic fun onLineState(state: Int) {
         ui.post {
@@ -165,26 +217,42 @@ object LineSession {
     }
 
     private fun onAnswered() {
-        set { it.copy(phase = Phase.REQUESTING, message = "מתחבר לשרת") }
+        val p = Prefs(ctx)
+        val suffix = p.number.substringAfter(",", "")
         startListening()
+        entryAudio()
+        // The line may play an ad before it lets you in, and the extension may play another one, so the person decides
+        // when to go on (Maane Yashir's entry steps). The call stays audible until the data part starts.
+        if (suffix.isNotEmpty())
+            set { it.copy(phase = Phase.REQUESTING, entry = 1, message = "מחובר לקו. אם יש פרסומת בכניסה, חכו שתיגמר. אחר כך לחצו המשך, והטלפון יקיש $suffix.") }
+        else
+            set { it.copy(phase = Phase.REQUESTING, entry = 2, message = "מחובר לקו. אם יש פרסומת, חכו שתיגמר ואז לחצו המשך.") }
+        ui.postDelayed(::tick, 2000)
+    }
+
+    /** While entering: the person hears the line, in Bluetooth headphones when connected, otherwise on the speaker. */
+    private fun entryAudio() {
+        if (entryAudible) return
+        entryAudible = true
+        restoreAudio()
+        if (!LineCall.routeToBluetooth()) { LineCall.setSpeaker(true); speakerForced = true }
+    }
+
+    /** The data part: tones read from the call (silent / headphones) or through the speaker and microphone. */
+    private fun beginData() {
+        entryAudible = false
         val p = Prefs(ctx)
         if (canHear) {
-            // The tones are read from the call itself, so the sound can go anywhere: to Bluetooth headphones when
-            // they are connected (beeps included), otherwise silent mode or the normal earpiece.
-            if (LineCall.routeToBluetooth()) { if (p.silent) quietKeepRoute() }
-            else if (p.silent) quiet()
+            if (LineCall.routeToBluetooth()) { if (speakerForced) speakerForced = false; if (p.silent) quietKeepRoute() }
+            else {
+                if (speakerForced) { LineCall.setSpeaker(false); speakerForced = false }
+                if (p.silent) quiet()
+            }
         } else {
             // Without permission to hear the call: the tones are picked up by the microphone, so the speaker must be on,
             // even when Bluetooth headphones are connected.
             LineCall.setSpeaker(true); speakerForced = true
         }
-        val suffix = p.number.substringAfter(",", "")
-        val delay = if (suffix.isNotEmpty()) 1500L else 0L
-        ui.postDelayed({
-            if (suffix.isNotEmpty()) LineCall.dtmf(suffix, null)
-            ui.postDelayed({ send("9" + p.deviceKey + "#") }, 2500)
-        }, delay)
-        ui.postDelayed(::tick, 2000)
     }
 
     // ------------------------------------------------------------------ commands
@@ -272,7 +340,7 @@ object LineSession {
             } else finish(Phase.FAILED, "חלק מהנתונים לא נקלט אחרי כמה ניסיונות. מה שהתקבל נשמר, ואפשר להמשיך מאותה נקודה.")
             return
         }
-        if (now - commandAt > 75000 && have == 0) finish(Phase.FAILED, "לא התקבלו נתונים מהקו. בדקו את מספר הקו ונסו שוב.")
+        if (status.value.entry == 0 && now - commandAt > 75000 && have == 0) finish(Phase.FAILED, "לא התקבלו נתונים מהקו. בדקו את מספר הקו ונסו שוב.")
     }
 
     private fun onSegmentAudio(r: FastText.Result) {
@@ -301,6 +369,7 @@ object LineSession {
     private fun onControl(o: JSONObject) {
         when (o.optString("t")) {
             "hello" -> {
+                helloSeen = true
                 // Every login tells the app whether this phone is the admin phone (friends' phones never are).
                 AdminState.setAdmin(ctx, o.optBoolean("admin", false))
                 if (request == Request.ADMIN && !o.optBoolean("admin", false))
@@ -381,6 +450,7 @@ object LineSession {
     }
 
     private fun startCapture() { capLen = 0; cap = ShortArray(1_440_000) }
+    private fun stopCapture() { cap = null; capLen = 0; current = null }
 
     @SuppressLint("MissingPermission")
     private fun startListening() {

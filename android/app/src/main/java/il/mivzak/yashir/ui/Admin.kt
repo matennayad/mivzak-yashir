@@ -40,6 +40,7 @@ private fun AdminLineStatus() {
             Text(line.message, Modifier.weight(1f), color = when (line.phase) { Phase.FAILED -> p.error; Phase.DONE -> p.success; else -> p.text },
                 style = MaterialTheme.typography.bodyLarge)
         }
+        EntryPanel()
         if (line.active) { Spacer(Modifier.height(8.dp)); SecondaryButton("ביטול") { LineSession.cancel() } }
     }
 }

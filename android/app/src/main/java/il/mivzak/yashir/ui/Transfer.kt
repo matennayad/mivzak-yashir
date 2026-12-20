@@ -104,7 +104,9 @@ fun ReceiveScreen(nav: Nav) {
                 style = MaterialTheme.typography.headlineMedium)
             Spacer(Modifier.height(8.dp))
             Text(s.message, color = p.sub, style = MaterialTheme.typography.bodyLarge, textAlign = TextAlign.Center)
-            Spacer(Modifier.height(24.dp))
+            Spacer(Modifier.height(12.dp))
+            EntryPanel()
+            Spacer(Modifier.height(12.dp))
             if (s.segmentsTotal > 0) {
                 LinearProgressIndicator({ (s.segmentsDone.toFloat() / s.segmentsTotal).coerceIn(0f, 1f) }, Modifier.fillMaxWidth().height(8.dp), color = p.action, trackColor = p.divider)
                 Spacer(Modifier.height(16.dp))
@@ -118,7 +120,7 @@ fun ReceiveScreen(nav: Nav) {
                 Stat("חלקים שנפגמו ונשלחו שוב", "${s.corrected}")
                 Stat("מצב קבלה", if (s.silent) "שקט (ישירות מהשיחה)" else "דרך הרמקול")
             }
-            if (!s.silent && s.active) {
+            if (!s.silent && s.active && s.entry == 0) {
                 Spacer(Modifier.height(12.dp))
                 Text("הצלילים נשמעים ברמקול כי לאפליקציה אין הרשאת מערכת לשמוע את השיחה. כדאי להניח את הטלפון בשקט עד הסיום.",
                     color = p.sub, style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center)
@@ -137,6 +139,30 @@ fun ReceiveScreen(nav: Nav) {
                 }
                 else -> PrimaryButton("חזרה לבית") { LineSession.reset(); nav.go(Route.Home) }
             }
+        }
+    }
+}
+
+/** Entering the line by hand (ads at the line or at the extension), as in Maane Yashir. Shown while status.entry > 0. */
+@Composable
+fun EntryPanel() {
+    val p = LocalPalette.current
+    val s by LineSession.status.collectAsState()
+    if (!s.active || s.entry == 0) return
+    Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+        Text(if (s.entry == 1) "יש פרסומת בכניסה לקו?" else "יש פרסומת בשלוחה?", color = p.text,
+            style = MaterialTheme.typography.titleMedium, modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
+        Spacer(Modifier.height(4.dp))
+        Text(if (s.adWaiting) "כשהפרסומת תיגמר לחצו \"המשך\"" else "אם אין פרסומת, או שהיא נגמרה, לחצו \"המשך\"",
+            color = if (s.entryFailed) p.error else p.sub, style = MaterialTheme.typography.bodyMedium,
+            modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
+        Spacer(Modifier.height(10.dp))
+        PrimaryButton(if (s.entry == 1) "המשך – כניסה לשלוחה" else "המשך – התחברות") { LineSession.entryContinue() }
+        Spacer(Modifier.height(8.dp))
+        Row(Modifier.fillMaxWidth()) {
+            SecondaryButton("יש פרסומת", Modifier.weight(1f), enabled = !s.adWaiting) { LineSession.entryAd() }
+            Spacer(Modifier.width(8.dp))
+            SecondaryButton("הקש 1", Modifier.weight(1f)) { LineSession.entryPressOne() }
         }
     }
 }
