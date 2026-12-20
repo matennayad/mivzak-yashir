@@ -187,6 +187,11 @@ def _silence_wav() -> bytes:
 
 
 # ---------------------------------------------------------------------------------------------
+# Yemot reads "." as the separator between prompt parts, so these sentences use commas only.
+NO_APP_MSG = "זו שלוחת הנתונים של מבזק ישיר, היא פועלת רק דרך האפליקציה, והאפליקציה לא שלחה קוד מכשיר"
+BAD_CODE_MSG = "קוד המכשיר שגוי, בדקו את הקוד בהגדרות האפליקציה"
+
+
 @dataclass
 class Session:
     call_id: str
@@ -202,6 +207,7 @@ class Session:
     sent_bytes: int = 0
     sent_segments: int = 0
     command: str = ""
+    idle: int = 0                                 # timeouts in a row before a login (a person, not the app)
 
 
 _sessions: dict[str, Session] = {}
@@ -311,6 +317,12 @@ def handle(params: dict) -> str:
 
 def _dispatch(s: Session, d: str) -> str:
     import os
+    if d == "" and s.device is None:
+        # The app logs in within seconds. Silence before any login means a person dialed in: tell them, then let them go.
+        s.idle += 1
+        if s.idle >= 3:
+            return "id_list_message=t-" + NO_APP_MSG + "&go_to_folder=/"
+        return _read(s, [])
     if d == "":  # timeout without a command
         if s.current and s.repeats < 1:
             s.repeats += 1
@@ -326,7 +338,8 @@ def _dispatch(s: Session, d: str) -> str:
         dev = check_device(d[1:], s.phone)
         if not dev:
             rate_hit(subj, "login_fail")
-            return _control(s, {"t": "error", "code": "auth", "msg": "קוד המכשיר שגוי"})
+            # The app reads the control tones; a person hears the sentence after them.
+            return _control(s, {"t": "error", "code": "auth", "msg": "קוד המכשיר שגוי"}).replace("=P", ".t-" + BAD_CODE_MSG + "=P", 1)
         s.device = dev
         latest = editions.latest("daily")
         return _control(s, {"t": "hello", "daily": latest["no"] if latest else None,

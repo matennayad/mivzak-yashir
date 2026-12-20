@@ -88,7 +88,7 @@ fun SetupScreen(nav: Nav) {
     Column(Modifier.fillMaxSize()) {
         TopBar("הגדרה ראשונית", onBack = if (nav.stack.size > 1) ({ nav.back() }) else null)
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 20.dp)) {
-            Step(1, "מספר הקו", "המספר שאליו מבזק ישיר מתקשר. אם צריך להקיש שלוחה אחרי המענה, כתבו אותה אחרי פסיק, למשל 0771234567,7.", number.isNotBlank()) {
+            Step(1, "מספר הקו", "המספר שאליו מבזק ישיר מתקשר, ואחרי הפסיק השלוחה שהטלפון מקיש אחרי המענה. ברירת המחדל: 0772254694,6.", number.isNotBlank()) {
                 OutlinedTextField(number, { number = it }, Modifier.fillMaxWidth(), singleLine = true, label = { Text("מספר הקו") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone))
             }

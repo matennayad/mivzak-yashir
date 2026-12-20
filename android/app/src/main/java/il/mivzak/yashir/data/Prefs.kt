@@ -17,7 +17,9 @@ class Prefs(context: Context) {
     }
 
     var number: String
-        get() = sp.getString("number", "") ?: ""
+        // The line answers at its main menu and Mivzak Yashir is extension 6. A number saved without the extension
+        // (as happened in 1.x setups) would land in the main menu, so it gets ",6" too.
+        get() = (sp.getString("number", "") ?: "").let { if (it.isBlank() || it == LINE_ONLY) DEFAULT_NUMBER else it }
         set(v) = put { putString("number", v.trim()) }
     var deviceKey: String
         get() = sp.getString("device_key", "") ?: ""
@@ -58,3 +60,6 @@ class Prefs(context: Context) {
         val changed = MutableStateFlow(0L)
     }
 }
+
+const val LINE_ONLY = "0772254694"
+const val DEFAULT_NUMBER = "0772254694,6"

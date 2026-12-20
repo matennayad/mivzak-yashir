@@ -29,7 +29,8 @@ class Call:
             self.step += 1
             p[f"P{self.step}"] = digits
         r = self.line.handle(p)
-        name = r.split("=")[1].split(".")[-1].removeprefix("f-")
+        files = [x for x in r.split("=")[1].split(".") if x.startswith("f-")]
+        name = files[-1].removeprefix("f-") if files else ""
         self.last = name
         return r
 
@@ -132,3 +133,19 @@ def test_weather_over_the_line_for_any_device(monkeypatch):
     f.control("933334444")
     o = f.control("89" + weather.encode_city("בני ברק"))
     assert o["t"] == "weather" and o["city"] == "בני ברק" and o["temp"] == 20
+
+
+def test_person_without_app_hears_why(monkeypatch):
+    from mivzak import line
+    line._sessions.clear()
+    call = {"ApiCallId": "human1", "ApiPhone": "0500000000"}
+    first = line.handle(dict(call))
+    assert first.startswith("read=")
+    r = ""
+    for n in range(1, 4):
+        r = line.handle({**call, f"P{n}": "None"})
+    assert r.startswith("id_list_message=t-") and "." not in r.split("t-", 1)[1].split("&")[0]
+    line._sessions.clear()
+    line.handle(dict(call, ApiCallId="human2"))
+    bad = line.handle({"ApiCallId": "human2", "ApiPhone": "0500000000", "P1": "9123456"})
+    assert ".t-קוד המכשיר שגוי" in bad and bad.startswith("read=f-")

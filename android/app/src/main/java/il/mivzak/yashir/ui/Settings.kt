@@ -75,7 +75,7 @@ fun SettingsScreen(nav: Nav) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Logo(44.dp); Spacer(Modifier.width(12.dp))
                 Column {
-                    Text("מבזק ישיר 1.2.1", color = p.text, style = MaterialTheme.typography.titleMedium)
+                    Text("מבזק ישיר 1.2.2", color = p.text, style = MaterialTheme.typography.titleMedium)
                     Text("העיתון שלך. בלי אינטרנט.", color = p.sub, style = MaterialTheme.typography.bodyMedium)
                 }
             }
