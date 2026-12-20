@@ -92,7 +92,8 @@ class Settings:
     # AI provider layer (OpenAI-compatible chat endpoint). Default: Gemini.
     ai_base_url: str = _env("AI_BASE_URL", "https://generativelanguage.googleapis.com/v1beta/openai")
     ai_api_key: str = _env("AI_API_KEY", _env("GEMINI_API_KEY", ""))
-    ai_api_key_2: str = _env("AI_API_KEY_2", "")   # backup key: used when the first one is rejected or out of quota
+    # More keys: AI_API_KEY_2 .. AI_API_KEY_20. The server moves to the next one when a key is rejected or hits its limit.
+    ai_extra_keys: list[str] = field(default_factory=lambda: [k for k in (_env(f"AI_API_KEY_{i}", "").strip() for i in range(2, 21)) if k])
     model_cheap: str = _env("AI_MODEL_CHEAP", "gemini-3.5-flash-lite")
     model_main: str = _env("AI_MODEL_MAIN", "gemini-3.5-flash")
     model_fallbacks: list[str] = field(default_factory=lambda: [m for m in _env("AI_MODEL_FALLBACKS", "gemini-3.1-flash-lite,gemini-2.5-flash,gemini-flash-latest").split(",") if m])

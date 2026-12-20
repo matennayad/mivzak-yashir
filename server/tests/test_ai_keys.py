@@ -11,13 +11,15 @@ class FakeResp:
         return self._data
 
 
-def _load(monkeypatch, key2="key-two"):
+def _load(monkeypatch, key2="key-two", extra=()):
     monkeypatch.setenv("MIVZAK_DATA_DIR", tempfile.mkdtemp())
     monkeypatch.setenv("AI_API_KEY", "key-one")
+    for i in range(2, 21):
+        monkeypatch.delenv(f"AI_API_KEY_{i}", raising=False)
     if key2:
         monkeypatch.setenv("AI_API_KEY_2", key2)
-    else:
-        monkeypatch.delenv("AI_API_KEY_2", raising=False)
+    for i in extra:
+        monkeypatch.setenv(f"AI_API_KEY_{i}", f"key-{i}")
     for m in [m for m in list(sys.modules) if m.startswith("mivzak")]:
         del sys.modules[m]
     from mivzak import ai
@@ -84,3 +86,35 @@ def test_listed_accepts_every_shape(monkeypatch):
     assert ai.listed([{"id": 1}, "junk"], "facts") == [{"id": 1}]
     assert ai.listed({"results": [{"id": 2}]}, "items") == [{"id": 2}]
     assert ai.listed("nothing", "items") == []
+
+
+def test_rotates_through_many_keys_and_skips_resting_ones(monkeypatch):
+    ai = _load(monkeypatch, extra=(3, 4, 5))
+    monkeypatch.setattr(ai.time, "sleep", lambda s: None)
+    seen = []
+    limited = {"Bearer key-one", "Bearer key-two", "Bearer key-3"}
+
+    def post(url, headers, json, timeout):
+        seen.append(headers["Authorization"])
+        return FakeResp(429, "quota") if headers["Authorization"] in limited else FakeResp(200, "", OK)
+
+    monkeypatch.setattr(ai.httpx, "post", post)
+    budget = ai.RunBudget(max_calls=5)
+    assert ai.chat_json("t", "s", "u", budget=budget) == {"ok": 1}
+    assert seen == ["Bearer key-one", "Bearer key-two", "Bearer key-3", "Bearer key-4"]
+    assert budget.calls == 1  # the three refused calls were given back
+    assert ai.chat_json("t", "s", "u") == {"ok": 1}
+    assert seen[-1] == "Bearer key-4"
+
+
+def test_all_keys_resting_falls_back_to_waiting(monkeypatch):
+    ai = _load(monkeypatch)
+    monkeypatch.setattr(ai.time, "sleep", lambda s: None)
+    calls = []
+
+    def post(url, headers, json, timeout):
+        calls.append(headers["Authorization"])
+        return FakeResp(429, "quota") if len(calls) < 4 else FakeResp(200, "", OK)
+
+    monkeypatch.setattr(ai.httpx, "post", post)
+    assert ai.chat_json("t", "s", "u") == {"ok": 1}

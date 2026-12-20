@@ -51,6 +51,11 @@ class RunBudget:
                 raise BudgetExceeded(f"AI call cap for this run reached ({self.max_calls})")
             self.calls += 1
 
+    def give_back(self) -> None:
+        """A call refused at once with a rate limit, answered by switching keys, doesn't count toward the cap."""
+        with self.lock:
+            self.calls = max(0, self.calls - 1)
+
 
 def spent_usd(since: float) -> float:
     row = connect().execute("SELECT COALESCE(SUM(cost_usd),0) FROM ai_usage WHERE ts>=?", (since,)).fetchone()
@@ -108,25 +113,39 @@ def _parse_json(text: str):
 
 
 _key_lock = threading.Lock()
-_active_key = 0  # index into _keys(); moves to the backup key when the first is rejected or out of quota
+_active_key = 0              # index into _keys() of the key in use
+_cooldown: dict[int, float] = {}   # key index -> time until which it is skipped (rate limit / quota); inf = rejected key
 
 
 def _keys() -> list[str]:
-    return [k for k in (settings.ai_api_key, settings.ai_api_key_2) if k] or ["proxy-injected"]
+    return [k for k in ([settings.ai_api_key.strip()] + settings.ai_extra_keys) if k] or ["proxy-injected"]
+
+
+def _current_key() -> str:
+    keys = _keys()
+    with _key_lock:
+        return keys[_active_key % len(keys)]
 
 
 def _key_failed(status: int, body: str) -> bool:
-    """Switch to the next key on an auth error or an exhausted quota. True when a switch happened."""
+    """On a rejected key or a rate limit, move to the next usable key. True when there is one to try."""
     global _active_key
     keys = _keys()
     bad_key = status in (401, 403) or (status == 400 and "api key" in body.lower())
     if not (bad_key or status == 429) or len(keys) < 2:
         return False
+    now = time.time()
     with _key_lock:
-        if _active_key + 1 >= len(keys):
-            return False
-        _active_key += 1
-    log("ai", f"AI key {_active_key} failed (HTTP {status}), switching to backup key {_active_key + 1}", "warn")
+        cur = _active_key % len(keys)
+        _cooldown[cur] = float("inf") if bad_key else now + 65
+        for step in range(1, len(keys)):
+            nxt = (cur + step) % len(keys)
+            if _cooldown.get(nxt, 0) <= now:
+                _active_key = nxt
+                break
+        else:
+            return False  # every key is resting or rejected: fall back to the normal wait-and-retry
+    log("ai", f"AI key {cur + 1} {'rejected' if bad_key else 'hit its limit'} (HTTP {status}), using key {nxt + 1} of {len(keys)}", "warn")
     return True
 
 
@@ -136,16 +155,16 @@ def chat_json(task: str, system: str, user: str, *, model: str | None = None, bu
     models = [model or settings.model_main] + [m for m in settings.model_fallbacks if m != (model or settings.model_main)]
     last_err: Exception | None = None
     for attempt, m in enumerate(models[:4]):
-        for retry in range(3):
+        retry = switches = 0
+        while retry < 3:
             if budget:
                 budget.take()
             _check_budget()
             t0 = time.time()
             try:
-                keys = _keys()
                 r = httpx.post(
                     settings.ai_base_url.rstrip("/") + "/chat/completions",
-                    headers={"Authorization": f"Bearer {keys[min(_active_key, len(keys) - 1)]}"},
+                    headers={"Authorization": f"Bearer {_current_key()}"},
                     json={
                         "model": m,
                         "messages": [{"role": "system", "content": system + JSON_HINT}, {"role": "user", "content": user}],
@@ -156,14 +175,18 @@ def chat_json(task: str, system: str, user: str, *, model: str | None = None, bu
                     timeout=timeout,
                 )
                 ms = int((time.time() - t0) * 1000)
-                if r.status_code >= 400 and _key_failed(r.status_code, r.text):
+                if r.status_code >= 400 and switches < len(_keys()) and _key_failed(r.status_code, r.text):
                     _record(task, m, {}, False, ms)
                     last_err = AIError(f"{m}: HTTP {r.status_code} (key switched)")
-                    continue  # same model, backup key
+                    switches += 1
+                    if budget:
+                        budget.give_back()
+                    continue  # same model, next key; not counted as a retry
                 if r.status_code == 429 or r.status_code >= 500:
+                    retry += 1
                     _record(task, m, {}, False, ms)
                     last_err = AIError(f"{m}: HTTP {r.status_code} {r.text[:200]}")
-                    time.sleep((4, 10, 20)[retry])
+                    time.sleep((4, 10, 20)[retry - 1])
                     continue
                 if r.status_code >= 400:
                     _record(task, m, {}, False, ms)
@@ -182,6 +205,7 @@ def chat_json(task: str, system: str, user: str, *, model: str | None = None, bu
             except (BudgetExceeded,):
                 raise
             except (httpx.HTTPError, json.JSONDecodeError, ValueError, KeyError, TypeError, AttributeError) as e:
+                retry += 1
                 last_err = e
                 around = ""
                 if isinstance(e, json.JSONDecodeError):
