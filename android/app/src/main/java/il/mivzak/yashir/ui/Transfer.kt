@@ -99,14 +99,14 @@ fun ReceiveScreen(nav: Nav) {
                 Phase.FAILED -> "הקבלה לא הושלמה"
                 Phase.CANCELLED -> "הקבלה בוטלה"
             }
-            Spacer(Modifier.height(24.dp))
+            Spacer(Modifier.height(8.dp))
             Text(title, color = when (s.phase) { Phase.FAILED -> p.error; Phase.DONE -> if (s.verified) p.success else p.text; else -> p.text },
                 style = MaterialTheme.typography.headlineMedium)
             Spacer(Modifier.height(8.dp))
             Text(s.message, color = p.sub, style = MaterialTheme.typography.bodyLarge, textAlign = TextAlign.Center)
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(8.dp))
             EntryPanel()
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(8.dp))
             if (s.segmentsTotal > 0) {
                 LinearProgressIndicator({ (s.segmentsDone.toFloat() / s.segmentsTotal).coerceIn(0f, 1f) }, Modifier.fillMaxWidth().height(8.dp), color = p.action, trackColor = p.divider)
                 Spacer(Modifier.height(16.dp))

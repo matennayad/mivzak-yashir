@@ -18,6 +18,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import il.mivzak.yashir.data.Prefs
 import il.mivzak.yashir.data.Store
 import il.mivzak.yashir.line.LineSession
@@ -54,6 +55,10 @@ fun MivzakApp(openTarget: String?) {
         if (!prefs.onboarded) { Onboarding { prefs.onboarded = true }; return@MivzakTheme }
         val nav = remember { Nav(if (prefs.setupDone) Route.Home else Route.Setup) }
         val line by LineSession.status.collectAsState()
+        // While a call to the line runs, the screen stays on: once it turns off the app counts as in the background,
+        // and Android can stop it from hearing the call, which breaks the transfer halfway.
+        val view = LocalView.current
+        DisposableEffect(line.active) { view.keepScreenOn = line.active; onDispose { view.keepScreenOn = false } }
         LaunchedEffect(openTarget) { if (openTarget == "prepare") nav.go(Route.Prepare) }
         LaunchedEffect(line.active) { if (line.active && line.request !in setOf(LineSession.Request.ADMIN, LineSession.Request.WEATHER) && nav.current !is Route.Receive && nav.current !is Route.Prepare) nav.go(Route.Receive) }
         LaunchedEffect(Unit) { Store.get(ctx).cleanup(prefs.keepDays) }
