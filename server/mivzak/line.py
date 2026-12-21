@@ -351,7 +351,7 @@ def _dispatch(s: Session, d: str) -> str:
     if d == "" and s.device is None:
         # The app logs in within seconds. Silence before any login means a person dialed in: tell them, then let them go.
         s.idle += 1
-        if s.idle >= 3:
+        if s.idle >= 4:  # about 100 s, so a person waiting at the entry step still has time
             return "id_list_message=t-" + NO_APP_MSG + "&go_to_folder=/"
         return _read(s, [])
     if d == "":  # timeout without a command
