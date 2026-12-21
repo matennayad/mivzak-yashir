@@ -180,10 +180,19 @@ def blocks_to_symbol_stream(blocks: list[list[int]], only: set[int] | None = Non
         if only is not None and i not in only:
             continue
         stream += SYNC + cw
+    if only is not None:
+        # A resend is short and its blocks were already lost once: send them a second time in the same file.
+        for i, cw in enumerate(blocks):
+            if i in only:
+                stream += SYNC + cw
     return stream
 
 
-def synth(stream: list[int], sym_samples: int = 120, amplitude: float = 0.42, lead_ms: int = 250, tail_ms: int = 400) -> bytes:
+# The phone line cuts roughly the last second of a played file, so every file ends with enough silence to lose.
+LEAD_MS, TAIL_MS = 500, 1800
+
+
+def synth(stream: list[int], sym_samples: int = 120, amplitude: float = 0.42, lead_ms: int = LEAD_MS, tail_ms: int = TAIL_MS) -> bytes:
     """Render symbols to PCM16 little-endian samples (no header)."""
     if sym_samples not in SYMBOL_SAMPLES:
         raise ValueError("symbol length must be one of %s" % (SYMBOL_SAMPLES,))
@@ -217,7 +226,7 @@ def to_wav(pcm: bytes) -> bytes:
 
 
 def duration_seconds(n_symbols: int, sym_samples: int = 120) -> float:
-    return n_symbols * sym_samples / RATE + 0.65
+    return n_symbols * sym_samples / RATE + (LEAD_MS + TAIL_MS) / 1000
 
 
 def encode_text_wav(text: str, sym_samples: int = 120) -> bytes:

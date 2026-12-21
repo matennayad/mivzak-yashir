@@ -153,7 +153,7 @@ fun EntryPanel() {
         Text(if (s.entry == 1) "יש פרסומת בכניסה לקו?" else "יש פרסומת בשלוחה?", color = p.text,
             style = MaterialTheme.typography.titleMedium, modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
         Spacer(Modifier.height(4.dp))
-        Text(if (s.adWaiting) "כשהפרסומת תיגמר לחצו \"המשך\"" else "אם אין פרסומת, או שהיא נגמרה, לחצו \"המשך\"",
+        Text(if (s.adWaiting) "כשהפרסומת תיגמר לחצו \"המשך\"" else if (s.entry == 2) "כשתשמעו \"מבזק ישיר\", אין יותר פרסומות. לחצו \"המשך\"" else "אם אין פרסומת, או שהיא נגמרה, לחצו \"המשך\"",
             color = if (s.entryFailed) p.error else p.sub, style = MaterialTheme.typography.bodyMedium,
             modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
         Spacer(Modifier.height(10.dp))

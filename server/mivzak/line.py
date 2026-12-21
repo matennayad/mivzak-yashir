@@ -43,6 +43,7 @@ from .db import connect, log
 
 PROTOCOL_VERSION = 1
 SYM = int(__import__("os").environ.get("LINE_SYMBOL_SAMPLES", "120"))
+AUDIO_TAG = "t2"  # bump when the audio format changes (t2: longer silence at the end, doubled resends)
 READ_TIMEOUT = int(__import__("os").environ.get("LINE_READ_TIMEOUT", "25"))
 EMPTY = "None"
 TAP_EMPTY = ",No,no,no,,,,Ok," + EMPTY
@@ -203,6 +204,7 @@ def _silence_wav() -> bytes:
 # ---------------------------------------------------------------------------------------------
 # Yemot reads "." as the separator between prompt parts, so these sentences use commas only.
 NO_APP_MSG = "זו שלוחת הנתונים של מבזק ישיר, היא פועלת רק דרך האפליקציה, והאפליקציה לא שלחה קוד מכשיר"
+ENTRY_MSG = "מבזק ישיר"
 BAD_CODE_MSG = "קוד המכשיר שגוי, בדקו את הקוד בהגדרות האפליקציה"
 
 
@@ -240,9 +242,11 @@ def _session(call_id: str, phone: str) -> Session:
         return s
 
 
-def _read(s: Session, files: list[str]) -> str:
+def _read(s: Session, files: list[str], say: str = "") -> str:
     s.n += 1
     prompt = ".".join(f"f-{f}" for f in files) or "f-" + STORE.ensure("mvsil", _silence_wav)
+    if say:
+        prompt = "t-" + say + "." + prompt
     return f"read={prompt}=P{s.n},no,*,1,{READ_TIMEOUT}{TAP_EMPTY}"
 
 
@@ -250,7 +254,7 @@ def _control(s: Session, obj: dict, edition_no: int = 0) -> str:
     obj = {"v": PROTOCOL_VERSION, **obj}
     seg = wire.control_segment(obj, edition_no)
     data = seg.to_bytes()
-    name = "mvc" + hashlib.sha1(data).hexdigest()[:12] + f"x{SYM}"
+    name = "mvc" + hashlib.sha1(data).hexdigest()[:12] + f"x{SYM}{AUDIO_TAG}"
     STORE.ensure(name, lambda: fasttone.encode_bytes_wav(data, SYM))
     s.current = None
     return _read(s, [name])
@@ -266,7 +270,7 @@ def _segment_file(ed: dict, idx: int, only: set[int] | None = None) -> tuple[str
     segs = wire.build_segments(ed)
     data = segs[idx].to_bytes()
     suffix = "" if not only else "r" + hashlib.sha1(",".join(map(str, sorted(only))).encode()).hexdigest()[:8]
-    name = f"mv{ed['no']}v{ed.get('rev', 0)}s{idx:03d}x{SYM}{suffix}"
+    name = f"mv{ed['no']}v{ed.get('rev', 0)}s{idx:03d}x{SYM}{AUDIO_TAG}{suffix}"
     STORE.ensure(name, lambda: fasttone.encode_bytes_wav(data, SYM, only))
     return name, len(data)
 
@@ -318,8 +322,9 @@ def handle(params: dict) -> str:
     s = _session(call_id, phone)
     if s.n == 0:
         if phone and rate_hit(phone, "call"):
-            return "id_list_message=t-" + "יותר מדי שיחות. נסו מאוחר יותר" + "&hangup=yes"
-        return _read(s, [])
+            return "id_list_message=t-" + "יותר מדי שיחות, נסו מאוחר יותר" + "&hangup=yes"
+        # Said once on entry, so the person knows the call reached Mivzak Yashir and no ad is playing any more.
+        return _read(s, [], say=ENTRY_MSG)
     raw = str(params.get(f"P{s.n}") or "").strip()
     d = "" if raw == EMPTY else "".join(ch for ch in raw if ch.isdigit())
     try:

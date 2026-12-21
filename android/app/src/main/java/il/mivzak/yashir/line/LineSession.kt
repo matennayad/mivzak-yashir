@@ -169,7 +169,7 @@ object LineSession {
         val suffix = p.number.substringAfter(",", "")
         if (s.entry == 1) {
             LineCall.dtmf(suffix, null)
-            set { it.copy(entry = 2, adWaiting = false, entryFailed = false, message = "נכנסים לשלוחה $suffix. אם יש בה פרסומת, חכו שתיגמר ואז לחצו המשך.") }
+            set { it.copy(entry = 2, adWaiting = false, entryFailed = false, message = "נכנסים לשלוחה $suffix. כשתשמעו \"מבזק ישיר\" לחצו המשך.") }
         } else {
             set { it.copy(entry = 0, adWaiting = false, entryFailed = false, message = "מתחבר לשרת") }
             beginData()
