@@ -224,6 +224,7 @@ class Session:
     sent_segments: int = 0
     command: str = ""
     idle: int = 0                                 # timeouts in a row before a login (a person, not the app)
+    last_control: bytes = b""                     # the last control reply, so its damaged blocks can be sent again
 
 
 _sessions: dict[str, Session] = {}
@@ -257,6 +258,17 @@ def _control(s: Session, obj: dict, edition_no: int = 0) -> str:
     name = "mvc" + hashlib.sha1(data).hexdigest()[:12] + f"x{SYM}{AUDIO_TAG}"
     STORE.ensure(name, lambda: fasttone.encode_bytes_wav(data, SYM))
     s.current = None
+    s.last_control, s.resends = data, 0
+    return _read(s, [name])
+
+
+def _resend_control(s: Session, missing: set[int]) -> str:
+    """The app lost blocks of a control reply (hello, done, an error...): send just those again, doubled."""
+    data = s.last_control
+    s.resends += 1
+    key = hashlib.sha1(data + ",".join(map(str, sorted(missing))).encode()).hexdigest()[:12]
+    name = f"mvr{key}x{SYM}{AUDIO_TAG}"
+    STORE.ensure(name, lambda: fasttone.encode_bytes_wav(data, SYM, missing or None))
     return _read(s, [name])
 
 
@@ -412,6 +424,8 @@ def _dispatch(s: Session, d: str) -> str:
         return _send_next(s)
     if cmd == "4":
         if not s.current:
+            if s.last_control and s.resends < 3:
+                return _resend_control(s, {int(d[1:][i:i + 2]) for i in range(0, len(d) - 1 - (len(d) - 1) % 2, 2)})
             return _read(s, [])
         if s.resends >= 3:
             s.queue.insert(0, (s.current[0], s.current[1]))

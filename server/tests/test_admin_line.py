@@ -180,3 +180,15 @@ def test_add_device_over_the_line_and_friend_limits(tmp_path, monkeypatch):
     r = line.handle({**call, "P2": "5123456"})
     assert r.startswith("read=f-")
     assert not line.connect().execute("SELECT 1 FROM jobs WHERE device='יוסי'").fetchone()
+
+
+def test_damaged_control_reply_is_sent_again():
+    from mivzak import line
+    line._sessions.clear()
+    c = line.connect(); c.execute("DELETE FROM devices WHERE key_hash=?", (line.key_hash("77778888"),)); c.commit()
+    line.add_device("ctl1", "77778888", role="user")
+    call = {"ApiCallId": "ctl", "ApiPhone": "0500000000"}
+    line.handle(dict(call))
+    hello = line.handle({**call, "P1": "977778888"})
+    again = line.handle({**call, "P2": "40102"})
+    assert again.startswith("read=f-mvr") and again != hello
