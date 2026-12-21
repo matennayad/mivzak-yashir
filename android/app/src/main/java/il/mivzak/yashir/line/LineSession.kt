@@ -337,7 +337,9 @@ object LineSession {
         set { it.copy(blocksHave = have, blocksTotal = cur?.total ?: 0) }
         if (cur != null && cur.complete) return onSegmentAudio(cur)
         val quietFor = now - lastLoud
-        if (cur?.blocks != null && quietFor > 2500 && now - lastProgress > 3000) {
+        // The file ended (quiet), or nothing new decoded for 20 s even though it isn't quiet (a noisy room when the tones
+        // come through the speaker and microphone): ask for the missing blocks.
+        if (cur?.blocks != null && ((quietFor > 2500 && now - lastProgress > 3000) || now - lastProgress > 20000)) {
             // The file ended and some blocks were damaged: ask only for them (Maane Yashir "4<missing>#").
             if (resendTries < 3) {
                 resendTries++
