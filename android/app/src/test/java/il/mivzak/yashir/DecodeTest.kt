@@ -56,6 +56,23 @@ class DecodeTest {
         try { Wire.parse(bad); fail("must throw") } catch (_: Wire.WireException) {}
     }
 
+    /** Real line recording (23/12): the tail of the previous file looked like a start signal, and the line slipped
+     *  about 0.2 s inside the first block. The decoder must still find the transmission and most of its blocks. */
+    @Test fun lineSlipAndEarlierTailStillDecode() {
+        val s = pcm(res("line_slip.wav"))
+        val r = FastText.decode(s, s.size, null)
+        assertEquals(53, r.total)
+        assertTrue((r.blocks?.count { it != null } ?: 0) >= 45)
+    }
+
+    /** Real line recording: data in the middle looked more like a start signal than the real start. */
+    @Test fun falseStartInsideDataDoesNotHideTheTransmission() {
+        val s = pcm(res("line_false_start.wav"))
+        val r = FastText.decode(s, s.size, null)
+        assertEquals(48, r.total)
+        assertTrue(r.complete)
+    }
+
     @Test fun hb1RoundTripsHebrewAndSymbols() {
         assertEquals("שלום", Wire.hb1Decode(byteArrayOf(0xF9.toByte(), 0xEC.toByte(), 0xE5.toByte(), 0xED.toByte())))
         assertEquals("₪", Wire.hb1Decode(byteArrayOf(0x85.toByte())))

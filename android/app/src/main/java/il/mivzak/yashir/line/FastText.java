@@ -484,22 +484,110 @@ public final class FastText {
         return i;
     }
 
+    /**
+     * Mivzak Yashir: the capture can hold more than one start signal (the tail of the previous file, or data that
+     * happens to look like one). The single strongest is not always the right one, so try the few strongest and keep
+     * what decodes best; later transmissions with the same block count fill its holes.
+     */
     public static Result decode(short[] sArr, int i, Result result) {
         if (result == null) {
             result = new Result();
         }
-        int[] findStart = findStart(sArr, i);
-        if (findStart == null) {
+        if (i <= 0) {
             return finish(result);
         }
-        int i2 = findStart[0];
-        int i3 = findStart[1];
+        List<int[]> starts = findStarts(sArr, i);
+        Result win = null;
+        int winHave = 0;
+        int winAt = 0;
+        List<int[]> ats = new ArrayList<>();
+        List<Result> rs = new ArrayList<>();
+        for (int[] st : starts) {
+            Result r = decodeFrom(sArr, i, st[0], st[1], new Result());
+            int have = count(r);
+            rs.add(r);
+            ats.add(st);
+            if (have > winHave) {
+                winHave = have;
+                win = r;
+                winAt = st[1];
+            }
+        }
+        if (win == null) {
+            return finish(result);
+        }
+        for (int k = 0; k < rs.size(); k++) {
+            Result r = rs.get(k);
+            if (r == win || r.blocks == null || r.total != win.total || ats.get(k)[1] < winAt) continue;
+            for (int b = 0; b < win.total; b++) if (win.blocks[b] == null) win.blocks[b] = r.blocks[b];
+        }
+        if (result.blocks == null || result.total != win.total) {
+            result.total = win.total;
+            result.blocks = new int[win.total][];
+        }
+        for (int b = 0; b < win.total; b++) if (win.blocks[b] != null) result.blocks[b] = win.blocks[b];
+        return finish(result);
+    }
+
+    private static int count(Result r) {
+        int n = 0;
+        if (r != null && r.blocks != null) for (int[] b : r.blocks) if (b != null) n++;
+        return n;
+    }
+
+    /** Up to 6 start signals (any speed), strongest first: {symbolSamples, dataStart}. */
+    static List<int[]> findStarts(short[] sArr, int i) {
+        int[] pre = {0, 63, 0, 63, 9, 54, 9, 54, 18, 45, 18, 45};
+        List<double[]> cands = new ArrayList<>();
+        // A faint tail or line noise can look like a perfect start signal once normalised: ignore quiet stretches.
+        double[] sq = new double[i + 1];
+        for (int k = 0; k < i; k++) sq[k + 1] = sq[k] + (double) sArr[k] * sArr[k];
+        for (int sym : new int[]{100, 120, 160}) {
+            int step = Math.max(1, sym / 4);
+            int gap = pre.length * sym;
+            int last = i - (pre.length * sym);
+            double runBest = 0;
+            int runAt = -1;
+            for (int p = 0; p <= last; p += step) {
+                double ms = (sq[p + gap] - sq[p]) / gap;
+                double v = ms < 250.0 * 250.0 ? 0 : match(sArr, i, p, sym, pre);
+                if (runAt >= 0 && p - runAt > gap) {
+                    if (runBest >= 0.35d) cands.add(new double[]{runBest, sym, runAt});
+                    runBest = 0;
+                    runAt = -1;
+                }
+                if (v > runBest) {
+                    runBest = v;
+                    runAt = p;
+                }
+            }
+            if (runAt >= 0 && runBest >= 0.35d) cands.add(new double[]{runBest, sym, runAt});
+        }
+        cands.sort((x, y) -> Double.compare(y[0], x[0]));
+        List<int[]> out = new ArrayList<>();
+        for (double[] c : cands) {
+            if (out.size() >= 6) break;
+            int sym = (int) c[1];
+            int at = (int) c[2];
+            int step = Math.max(1, sym / 4);
+            int fine = best(sArr, i, at - step, at + step, sym, pre, 0.35d);
+            if (fine < 0) fine = at;
+            out.add(new int[]{sym, (pre.length * sym) + fine});
+        }
+        return out;
+    }
+
+    private static Result decodeFrom(short[] sArr, int i, int i2, int i3, Result result) {
         int[] iArr = new int[CW];
         double[] dArr = new double[CW];
         int i4 = 0;
         int i5 = i3;
         while ((i2 * BLOCK) + i5 <= i && i4 < 3) {
             int best = best(sArr, i, (i5 - (i2 * 2)) - (i2 / 2), (i2 * 2) + i5 + (i2 / 2), i2, SYNC, 0.3d);
+            if (best < 0) {
+                // The line can drop or stretch a fraction of a second: look for the next sync over a whole block.
+                best = best(sArr, i, i5, i5 + (i2 * BLOCK), i2, SYNC, 0.6d);
+            }
             if (best < 0) {
                 i4++;
                 i5 = (i2 * BLOCK) + i5;
