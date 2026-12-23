@@ -90,7 +90,13 @@ object LineSession {
     private var helloSeen = false
     private var loginAt = 0L
 
-    private fun set(f: (Status) -> Status) { status.value = f(status.value) }
+    private fun set(f: (Status) -> Status) {
+        val before = status.value
+        status.value = f(before)
+        val a = status.value
+        if (a.phase != before.phase || a.message != before.message || a.segmentsDone != before.segmentsDone)
+            CallDiag.event("${a.phase} seg ${a.segmentsDone}/${a.segmentsTotal} blocks ${a.blocksHave}/${a.blocksTotal} fixed ${a.corrected}: ${a.message}")
+    }
 
     // ------------------------------------------------------------------ public API
     /** Admin action over the line: [cmd] is the part after "88" (see server/mivzak/admin_line.py), e.g. "01" = status. */
@@ -265,6 +271,7 @@ object LineSession {
 
     // ------------------------------------------------------------------ commands
     private fun send(cmd: String) {
+        CallDiag.event("send " + (if (cmd.startsWith("9")) "login" else cmd.take(3)) + "${if (cmd.length > 3) "…(" + cmd.length + ")" else ""}")
         startCapture()
         current = null; lastBlocks = 0; resendTries = 0
         commandAt = System.currentTimeMillis(); lastProgress = commandAt
@@ -477,10 +484,12 @@ object LineSession {
                     return@Thread
                 }
                 rec.startRecording()
+                CallDiag.begin(if (canHear) "downlink" else "mic")
                 val frame = ShortArray(160)
                 while (listening) {
                     val n = rec.read(frame, 0, frame.size)
                     if (n <= 0) break
+                    CallDiag.add(frame, n)
                     var e = 0.0
                     for (i in 0 until n) e += frame[i] * frame[i].toDouble()
                     if (sqrt(e / n) / 32768.0 > 0.012) lastLoud = System.currentTimeMillis()
@@ -496,6 +505,7 @@ object LineSession {
                 try { rec?.stop() } catch (_: Exception) {}
                 rec?.release()
                 listening = false
+                CallDiag.end(ctx)
             }
         }, "mivzak-listen").start()
     }
