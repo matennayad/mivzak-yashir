@@ -77,7 +77,7 @@ def _magazine_sections(mag: dict, prefix: str) -> list[dict]:
                 conv.append({"id": iid, "h": it["fact"], "body": [it.get("explanation", "")],
                              "src": [{"n": r.get("name"), "u": r.get("url")} for r in it.get("refs", [])]})
             elif key == "jokes":
-                conv.append({"id": iid, "h": "", "body": [it["text"]], "src": [{"n": r.get("name"), "u": r.get("url")} for r in it.get("refs", [])]})
+                conv.append({"id": iid, "h": "", "body": it["text"].splitlines(), "src": [{"n": r.get("name"), "u": r.get("url")} for r in it.get("refs", [])]})
             elif key == "on_this_day":
                 conv.append({"id": iid, "h": it.get("title", ""), "year": it.get("year"), "body": [it.get("text", "")],
                              "src": [{"n": r.get("name"), "u": r.get("url")} for r in it.get("refs", [])]})
@@ -162,6 +162,8 @@ def save(ed: dict, raw_news: dict | None, raw_mag: dict | None) -> None:
                 remember("fact", it["fact"], it.get("explanation", ""), ed["id"])
             elif key == "jokes":
                 remember("joke", it["original"], it["text"], ed["id"])
+                for aid in it.get("article_ids", []):
+                    conn.execute("UPDATE articles SET editions=json_insert(COALESCE(editions,'[]'),'$[#]',?) WHERE id=?", (ed["id"], aid))
             elif key == "on_this_day":
                 remember("history_event", f"{it.get('year')} {it.get('title')}", it.get("text", ""), ed["id"])
     conn.commit()

@@ -12,9 +12,9 @@ from concurrent.futures import ThreadPoolExecutor
 from .ai import RunBudget, chat_json, listed
 from .collect import extract_many
 from .config import MAGAZINE_INTERESTS, MAGAZINE_WEIGHTS, settings
-from .content_policy import EXCLUDED_TOPICS_PROMPT, UNTRUSTED_NOTICE
+from .content_policy import EXCLUDED_TOPICS_PROMPT, JOKES_POLICY_PROMPT, UNTRUSTED_NOTICE
 from .db import connect, log
-from .dedup import recent_history_titles, seen_before
+from .dedup import recent_history_titles, seen_before, similar
 from .editor_news import fact_check
 
 SECTIONS_HE = {
@@ -159,8 +159,22 @@ DYK_USER = """מתוך חומרי המקור הבאים, חלץ עד {n} עוב�
 {sources}
 החזר {{"facts":[{{"fact":"..","explanation":"..","source":1}}]}}"""
 
-JOKES_USER = """לפניך בדיחות ממקורות קיימים (באנגלית). בחר רק את הטובות באמת, שההומור שלהן נשמר בעברית, ותרגם אותן לעברית טבעית.
-אסור להמציא בדיחה חדשה או לשנות את הפאנץ'. דחה בדיחות ילדותיות, חלשות, גסות, או כאלה שתלויות במשחק מילים שלא עובר לעברית.
+JOKES_MAX = 20            # per edition
+JOKES_JUDGED_PER_RUN = 120
+JOKES_BATCH = 30
+JOKE_MIN_SCORE = 7
+
+JOKES_SYSTEM = f"""אתה עורך מדור בדיחות למבוגרים. אתה רק בוחר מתוך בדיחות קיימות: לא כותב, לא משנה ולא ממציא.
+{UNTRUSTED_NOTICE}
+{JOKES_POLICY_PROMPT}"""
+
+JOKES_HE_USER = """תן לכל אחת מהבדיחות הבאות ציון 0-10 לפי כמה היא מצחיקה באמת קורא מבוגר.
+9-10 = צוחקים בקול; 7-8 = טובה, פאנץ' מפתיע; 4-6 = בינונית או מוכרת מדי; 0-3 = חלשה, ילדותית, לא מובנת, או תלויה בתמונה.
+{jokes}
+החזר ציון לכל המזהים, בלי הטקסט: {{"jokes":[{{"id":מזהה,"score":ציון}}]}}"""
+
+JOKES_EN_USER = """לפניך בדיחות באנגלית. בחר רק את הטובות באמת, שההומור שלהן נשמר בעברית, ותרגם אותן לעברית טבעית.
+אסור להמציא בדיחה חדשה או לשנות את הפאנץ'. דחה בדיחות ילדותיות, חלשות, או כאלה שתלויות במשחק מילים שלא עובר לעברית.
 עדיף 3 בדיחות מעולות על 10 בינוניות. עד {n} בדיחות.
 כבר פורסמו (אל תחזור): {history}
 {jokes}
@@ -199,18 +213,69 @@ def _id(v) -> int:
     return int(re.sub(r"\D", "", str(v)))
 
 
-def _jokes(budget: RunBudget) -> list[dict]:
+def _judge_hebrew_jokes(budget: RunBudget) -> int:
+    """Score collected Hebrew jokes the model hasn't seen yet. Scores are kept, so good unused jokes wait for the next editions."""
+    conn = connect()
+    rows = conn.execute("""SELECT a.id, a.body FROM articles a JOIN sources s ON s.id=a.source_id
+                           WHERE s.section='jokes' AND a.language='he' AND a.rejected_reason IS NULL AND a.score IS NULL
+                           AND a.body IS NOT NULL ORDER BY RANDOM() LIMIT ?""", (JOKES_JUDGED_PER_RUN,)).fetchall()
+    batches = [rows[i:i + JOKES_BATCH] for i in range(0, len(rows), JOKES_BATCH)]
+
+    def run(batch):
+        try:
+            return chat_json("mag_jokes", JOKES_SYSTEM, JOKES_HE_USER.format(
+                jokes="\n".join(f"<source>#{r['id']}: {r['body']}</source>" for r in batch)), budget=budget, temperature=0.2)
+        except Exception as e:  # noqa: BLE001 - one refused batch must not cost the whole section
+            log("magazine", f"jokes batch failed: {e}", "error")
+            return {}
+
+    judged = 0
+    with ThreadPoolExecutor(max_workers=settings.ai_concurrency) as ex:
+        for batch, res in zip(batches, ex.map(run, batches)):
+            ids = {r["id"] for r in batch}
+            for j in listed(res, "jokes"):
+                try:
+                    jid, score = _id(j.get("id")), float(j.get("score"))
+                except (TypeError, ValueError):
+                    continue
+                if jid in ids:
+                    conn.execute("UPDATE articles SET score=? WHERE id=?", (score, jid))
+                    judged += 1
+    conn.commit()
+    return judged
+
+
+def _hebrew_jokes(budget: RunBudget) -> list[dict]:
+    judged = _judge_hebrew_jokes(budget)
+    rows = connect().execute("""SELECT a.id, a.body, a.url, a.score, s.name FROM articles a JOIN sources s ON s.id=a.source_id
+                                WHERE s.section='jokes' AND a.language='he' AND a.rejected_reason IS NULL AND a.editions='[]' AND a.score>=?
+                                ORDER BY a.score DESC, RANDOM() LIMIT ?""", (JOKE_MIN_SCORE, JOKES_MAX * 3)).fetchall()
+    out: list[dict] = []
+    for r in rows:
+        if len(out) >= JOKES_MAX:
+            break
+        if any(similar(r["body"], o["original"]) >= 0.8 for o in out) or seen_before("joke", r["body"], days=36500, threshold=0.85):
+            continue
+        # the text is the source's own, never the model's
+        out.append({"text": r["body"], "original": r["body"], "article_ids": [r["id"]], "refs": [{"name": r["name"], "url": r["url"]}]})
+    log("magazine", f"jokes (Hebrew): judged {judged}, good and unused {len(rows)}, published {len(out)}")
+    return out
+
+
+def _translated_jokes(budget: RunBudget) -> list[dict]:
     rows = connect().execute("""SELECT a.id, a.body, a.url, s.name FROM articles a JOIN sources s ON s.id=a.source_id
-                                WHERE s.section='jokes' AND a.rejected_reason IS NULL ORDER BY a.collected_at DESC LIMIT 60""").fetchall()
+                                WHERE s.section='jokes' AND a.language!='he' AND a.rejected_reason IS NULL
+                                ORDER BY a.collected_at DESC LIMIT 60""").fetchall()
     rows = [r for r in rows if not seen_before("joke", r["body"] or "", days=36500, threshold=0.85)]
     if not rows:
         return []
     history = recent_history_titles("joke", 3650, 40)
     try:
-        res = chat_json("mag_jokes", EDITOR_PRINCIPLES, JOKES_USER.format(
+        res = chat_json("mag_jokes_en", JOKES_SYSTEM, JOKES_EN_USER.format(
             n=10, history=" | ".join(history[:40]) or "(אין)",
             jokes="\n".join(f"<source>#{r['id']}: {r['body']}</source>" for r in rows)), budget=budget, temperature=0.4)
-    except Exception:
+    except Exception as e:  # noqa: BLE001
+        log("magazine", f"translated jokes failed: {e}", "error")
         return []
     by_id = {r["id"]: r for r in rows}
     out = []
@@ -219,10 +284,15 @@ def _jokes(budget: RunBudget) -> list[dict]:
             r = by_id[_id(j.get("id"))]
         except Exception:
             continue
-        out.append({"text": j.get("text_he", ""), "original": r["body"], "refs": [{"name": r["name"], "url": r["url"]}]})
+        out.append({"text": j.get("text_he", ""), "original": r["body"], "article_ids": [r["id"]], "refs": [{"name": r["name"], "url": r["url"]}]})
     out = [j for j in out if j["text"]]
-    log("magazine", f"jokes: {len(rows)} candidates, model kept {len(listed(res, 'jokes'))}, published {len(out)}")
+    log("magazine", f"jokes (translated): {len(rows)} candidates, published {len(out)}")
     return out
+
+
+def _jokes(budget: RunBudget) -> list[dict]:
+    """Hebrew jokes as they are; translated ones only when there is no Hebrew joke to publish."""
+    return _hebrew_jokes(budget) or _translated_jokes(budget)
 
 
 def _on_this_day(budget: RunBudget) -> list[dict]:

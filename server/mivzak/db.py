@@ -18,7 +18,7 @@ CREATE TABLE IF NOT EXISTS sources (
   id TEXT PRIMARY KEY,
   name TEXT NOT NULL,
   url TEXT NOT NULL,
-  kind TEXT NOT NULL,            -- rss | api_wikimedia_onthisday | api_jokeapi | api_icanhazdadjoke | api_hn
+  kind TEXT NOT NULL,            -- rss | api_wikimedia_onthisday | api_jokeapi | api_icanhazdadjoke | api_bdihot | api_hn
   section TEXT NOT NULL,         -- news | magazine | jokes | history
   categories TEXT NOT NULL,      -- json list
   language TEXT NOT NULL,

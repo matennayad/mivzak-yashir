@@ -90,6 +90,10 @@ DEFAULT_SOURCES: list[dict] = [
          categories=["cyber", "intelligence"], language="en", reliability=0.85),
 
     # ---- Jokes ----
+    # Hebrew jokes are published word for word; the English sources are only a fallback (translated) when no Hebrew joke is left.
+    dict(id="bdihot", name="אתר הבדיחות", url="https://www.bdihot.co.il/webmasters-json/",
+         kind="api_bdihot", section="jokes", categories=["jokes"], language="he", reliability=0.6, extract_full=0, min_interval_sec=1500,
+         usage_terms="free random-joke feed offered to site owners and developers (bdihot.co.il/webmasters); link back requested"),
     dict(id="jokeapi", name="JokeAPI", url="https://v2.jokeapi.dev/joke/Programming,Misc,Pun?blacklistFlags=nsfw,religious,political,racist,sexist,explicit&type=single&amount=10",
          kind="api_jokeapi", section="jokes", categories=["jokes"], language="en", reliability=0.5, extract_full=0,
          usage_terms="JokeAPI - free, MIT licensed, safe-mode filters applied"),

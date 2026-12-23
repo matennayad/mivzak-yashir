@@ -16,7 +16,7 @@ import httpx
 import trafilatura
 
 from .config import settings
-from .content_policy import prefilter_reason
+from .content_policy import joke_reject_reason, prefilter_reason
 from .db import connect, log
 from .sources import list_sources, mark_result
 
@@ -95,7 +95,7 @@ def _store(conn, src: dict, url: str, title: str, summary: str, published: float
         return False
     if conn.execute("SELECT 1 FROM articles WHERE url=?", (url,)).fetchone():
         return False
-    reason = prefilter_reason(title, summary)
+    reason = joke_reject_reason(f"{title} {body or summary}") if src.get("section") == "jokes" else prefilter_reason(title, summary)
     conn.execute(
         """INSERT INTO articles(source_id,url,title,summary,body,language,published_at,collected_at,category,reliability,
            usage_terms,extract_status,fingerprint,rejected_reason) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
@@ -165,6 +165,44 @@ def collect_icanhaz(src: dict, client: httpx.Client) -> int:
     return n
 
 
+MAX_JOKE_CHARS = 1500  # longer pieces are stories and lists; they take too long over the line
+
+
+def joke_text(raw: str) -> str:
+    """The joke as published, without HTML and with one line break between lines."""
+    s = html.unescape(re.sub(r"<[^>]+>", "", re.sub(r"(?i)<br\s*/?>|</p>", "\n", raw or "")))
+    return "\n".join(ln for ln in (re.sub(r"[^\S\n]+", " ", x).strip() for x in s.splitlines()) if ln)
+
+
+def collect_bdihot(src: dict, client: httpx.Client) -> int:
+    """The feed gives one random joke per request: ask a few times, more while the stock is small."""
+    conn = connect()
+    stock = conn.execute("SELECT COUNT(*) FROM articles WHERE source_id=? AND rejected_reason IS NULL AND editions='[]'",
+                         (src["id"],)).fetchone()[0]
+    n = got = 0
+    last_exc: Exception | None = None
+    for i in range(40 if stock < 300 else 12):
+        if i:
+            time.sleep(0.4)
+        try:
+            r = fetch(src["url"], client, retries=1)
+            r.raise_for_status()
+            j = r.json()["joke"]
+            text, url, title = joke_text(j["content"]), j["url"], j.get("title") or ""
+        except (httpx.HTTPError, ValueError, KeyError, TypeError) as e:
+            last_exc = e
+            if i >= 2 and not got:
+                break  # the site is down, don't insist
+            continue
+        got += 1
+        if text and len(text) <= MAX_JOKE_CHARS and _store(conn, src, url, title or text[:80], text, None, body=text, extract_status="ok"):
+            n += 1
+        conn.commit()
+    if not got:
+        raise RuntimeError(f"no joke received: {last_exc}")
+    return n
+
+
 def collect_onthisday(src: dict, client: httpx.Client) -> int:
     from zoneinfo import ZoneInfo
     conn = connect()
@@ -189,6 +227,7 @@ COLLECTORS = {
     "rss": collect_rss,
     "api_jokeapi": collect_jokeapi,
     "api_icanhazdadjoke": collect_icanhaz,
+    "api_bdihot": collect_bdihot,
     "api_wikimedia_onthisday": collect_onthisday,
 }
 
