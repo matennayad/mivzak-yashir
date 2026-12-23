@@ -72,6 +72,7 @@ object LineSession {
     private var lastBlocks = 0
     private var lastProgress = 0L
     private var resendTries = 0
+    private var resendAt = 0L
     private var commandAt = 0L
     private var request: Request? = null
     private var jobNum = 0L
@@ -273,7 +274,7 @@ object LineSession {
     private fun send(cmd: String) {
         CallDiag.event("send " + (if (cmd.startsWith("9")) "login" else cmd.take(3)) + "${if (cmd.length > 3) "…(" + cmd.length + ")" else ""}")
         startCapture()
-        current = null; lastBlocks = 0; resendTries = 0
+        current = null; lastBlocks = 0; resendTries = 0; resendAt = 0L
         commandAt = System.currentTimeMillis(); lastProgress = commandAt
         LineCall.dtmf(cmd, null)
     }
@@ -346,13 +347,18 @@ object LineSession {
         val quietFor = now - lastLoud
         // The file ended (quiet), or nothing new decoded for 20 s even though it isn't quiet (a noisy room when the tones
         // come through the speaker and microphone): ask for the missing blocks.
-        if (cur?.blocks != null && ((quietFor > 2500 && now - lastProgress > 3000) || now - lastProgress > 20000)) {
+        // After asking for blocks again, the answer needs time (server + line, about 8-12 s): wait for it to be heard
+        // and end before asking again. Asking while it is on its way restarts the line's playback and loses it.
+        val waitingForResend = resendAt > 0 && lastLoud < resendAt + 1500 && now - resendAt < 25000
+        if (cur?.blocks != null && !waitingForResend && ((quietFor > 2500 && now - lastProgress > 3000) || now - lastProgress > 20000)) {
             // The file ended and some blocks were damaged: ask only for them (Maane Yashir "4<missing>#").
             if (resendTries < 3) {
                 resendTries++
                 set { it.copy(corrected = it.corrected + cur.missing.length / 2, message = "מבקש שוב חלקים שנפגמו") }
                 startCapture()               // keep `current`, merge the resend into it
                 lastProgress = now
+                resendAt = now
+                CallDiag.event("resend ${cur.missing.length / 2} blocks, try $resendTries")
                 LineCall.dtmf("4" + cur.missing + "#", null)
             } else finish(Phase.FAILED, "חלק מהנתונים לא נקלט אחרי כמה ניסיונות. מה שהתקבל נשמר, ואפשר להמשיך מאותה נקודה.")
             return
