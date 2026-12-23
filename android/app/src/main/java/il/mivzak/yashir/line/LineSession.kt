@@ -72,7 +72,13 @@ object LineSession {
     private var lastBlocks = 0
     private var lastProgress = 0L
     private var resendTries = 0
-    private var resendAt = 0L
+    private var captureToken = 0
+    private var askedAt = 0L
+    @Volatile private var loudFrames = 0
+    private var lastHello: JSONObject? = null
+    private var recoveries = 0
+    private var badFrames = 0
+    private val gotThisCall = HashSet<Pair<Long, Int>>()
     private var commandAt = 0L
     private var request: Request? = null
     private var jobNum = 0L
@@ -133,6 +139,7 @@ object LineSession {
             return fail("חסרה הרשאה לחיוג. אפשר לתת אותה במסך ההגדרה.", "setup")
         request = req; jobNum = job; targetEdition = 0; wantedIndices = null
         entryAudible = false; helloSeen = false; loginAt = 0
+        lastHello = null; recoveries = 0; resendTries = 0; badFrames = 0; gotThisCall.clear()
         canHear = Module.canHear(ctx)
         status.value = Status(Phase.PREPARING, req, "מכין את החיוג", startedAt = System.currentTimeMillis(), silent = canHear && p.silent)
         LineCall.lineNumber = p.number
@@ -184,7 +191,8 @@ object LineSession {
             send("9" + p.deviceKey + "#")
             loginAt = commandAt
             val at = loginAt
-            ui.postDelayed({ checkLogin(at) }, 12000)
+            // The hello was measured arriving 12.4 s after the login, so 12 s was too short.
+            ui.postDelayed({ checkLogin(at) }, 20000)
         }
     }
 
@@ -204,7 +212,7 @@ object LineSession {
     /** No answer from the server after the login: most likely an ad or a menu was still playing. Back to step 2. */
     private fun checkLogin(at: Long) {
         val s = status.value
-        if (!s.active || helloSeen || loginAt != at || s.entry != 0 || s.segmentsDone > 0) return
+        if (!s.active || helloSeen || loginAt != at || s.entry != 0) return
         if (current?.blocks?.any { it != null } == true) return   // data is arriving
         stopCapture()
         entryAudio()
@@ -273,10 +281,37 @@ object LineSession {
     // ------------------------------------------------------------------ commands
     private fun send(cmd: String) {
         CallDiag.event("send " + (if (cmd.startsWith("9")) "login" else cmd.take(3)) + "${if (cmd.length > 3) "…(" + cmd.length + ")" else ""}")
-        startCapture()
-        current = null; lastBlocks = 0; resendTries = 0; resendAt = 0L
-        commandAt = System.currentTimeMillis(); lastProgress = commandAt
-        LineCall.dtmf(cmd, null)
+        current = null; lastBlocks = 0
+        commandAt = System.currentTimeMillis()
+        key(cmd)
+    }
+
+    /**
+     * Presses [cmd] and starts a fresh capture only after the last key, so the end of the previous file (and our own
+     * keys) is never decoded as part of the answer. Every file starts with half a second of silence, so nothing is lost.
+     */
+    private fun key(cmd: String) {
+        cap = null
+        val token = ++captureToken
+        askedAt = System.currentTimeMillis(); lastProgress = askedAt
+        LineCall.dtmf(cmd) {
+            ui.postDelayed({
+                if (token == captureToken && status.value.active) {
+                    startCapture()
+                    askedAt = System.currentTimeMillis(); lastProgress = askedAt
+                }
+            }, 300)
+        }
+    }
+
+    /** The server lost its way or an edition came incomplete: ask again, in the same call, for what is still missing. */
+    private fun recover(why: String): Boolean {
+        val hello = lastHello ?: return false
+        if (recoveries >= 3 || request == Request.ADMIN) return false   // an admin action must not run twice
+        recoveries++
+        CallDiag.event("recover $recoveries: $why")
+        sendRequest(hello)
+        return true
     }
 
     private fun sendRequest(hello: JSONObject) {
@@ -296,7 +331,7 @@ object LineSession {
                     val missing = parts.flatMap { byPart[it].orEmpty() }.filter { it !in have }
                     if (missing.isEmpty()) return finish(Phase.DONE, "המהדורה כבר שמורה במכשיר במלואה.", verified = true)
                     wantedIndices = missing
-                    set { it.copy(segmentsTotal = missing.size, editionNo = serverDaily) }
+                    set { it.copy(segmentsTotal = it.segmentsDone + missing.size, editionNo = serverDaily) }
                     send("7" + "%06d".format(serverDaily) + "1" + missing.joinToString("") { "%03d".format(it) } + "#")
                 } else {
                     send(when (req) { Request.NEWS -> "2#"; Request.MAGAZINE -> "3#"; else -> "1#" })
@@ -329,41 +364,42 @@ object LineSession {
         if (decoding) return
         decoding = true
         val n = capLen
+        val takenAt = System.currentTimeMillis()
         Thread {
             val r = try { FastText.decode(buf, n, null) } catch (e: Exception) { null }
-            ui.post { decoding = false; onDecoded(r, buf) }
+            ui.post { decoding = false; onDecoded(r, buf, takenAt) }
         }.start()
     }
 
-    private fun onDecoded(r: FastText.Result?, buf: ShortArray) {
+    private fun onDecoded(r: FastText.Result?, buf: ShortArray, takenAt: Long) {
         if (buf !== cap || !status.value.active) return
         if (r?.blocks != null) current = FastText.Result.merge(current, r)
         val cur = current
         val now = System.currentTimeMillis()
         val have = cur?.blocks?.count { it != null } ?: 0
-        if (have > lastBlocks) { lastBlocks = have; lastProgress = now }
+        if (have > lastBlocks) {
+            // Each answer that brings something new earns more tries; only answers that bring nothing count towards giving up.
+            if (lastBlocks > 0) resendTries = 0
+            lastBlocks = have; lastProgress = now
+        }
         set { it.copy(blocksHave = have, blocksTotal = cur?.total ?: 0) }
         if (cur != null && cur.complete) return onSegmentAudio(cur)
-        val quietFor = now - lastLoud
-        // The file ended (quiet), or nothing new decoded for 20 s even though it isn't quiet (a noisy room when the tones
-        // come through the speaker and microphone): ask for the missing blocks.
-        // After asking for blocks again, the answer needs time (server + line, about 8-12 s): wait for it to be heard
-        // and end before asking again. Asking while it is on its way restarts the line's playback and loses it.
-        val waitingForResend = resendAt > 0 && lastLoud < resendAt + 1500 && now - resendAt < 25000
-        if (cur?.blocks != null && !waitingForResend && ((quietFor > 2500 && now - lastProgress > 3000) || now - lastProgress > 20000)) {
-            // The file ended and some blocks were damaged: ask only for them (Maane Yashir "4<missing>#").
-            if (resendTries < 3) {
+        if (!helloSeen && have == 0) return          // logging in: checkLogin() handles silence
+        val next = ReceivePolicy.next(now, takenAt, askedAt, loudFrames >= 15, lastLoud, lastProgress, have, cur?.total ?: 0, resendTries)
+        when (next) {
+            ReceivePolicy.Next.WAIT -> Unit
+            ReceivePolicy.Next.GIVE_UP -> finish(Phase.FAILED,
+                if (have == 0) "לא התקבלו נתונים מהקו אחרי כמה ניסיונות. חלקים שהושלמו נשמרו, ואפשר להמשיך מהם."
+                else "חלק מהנתונים לא נקלט אחרי כמה ניסיונות. חלקים שהושלמו נשמרו, ואפשר להמשיך מהם.")
+            else -> {
                 resendTries++
-                set { it.copy(corrected = it.corrected + cur.missing.length / 2, message = "מבקש שוב חלקים שנפגמו") }
-                startCapture()               // keep `current`, merge the resend into it
-                lastProgress = now
-                resendAt = now
-                CallDiag.event("resend ${cur.missing.length / 2} blocks, try $resendTries")
-                LineCall.dtmf("4" + cur.missing + "#", null)
-            } else finish(Phase.FAILED, "חלק מהנתונים לא נקלט אחרי כמה ניסיונות. מה שהתקבל נשמר, ואפשר להמשיך מאותה נקודה.")
-            return
+                val missing = if (next == ReceivePolicy.Next.ASK_ALL) "" else cur!!.missing
+                val lost = (cur?.total ?: 0) - have
+                set { it.copy(corrected = it.corrected + lost, message = "מבקש שוב חלקים שנפגמו") }
+                CallDiag.event("resend ${if (missing.isEmpty()) "all" else "$lost blocks"}, try $resendTries")
+                key("4$missing#")                    // `current` is kept: the answer fills its holes
+            }
         }
-        if (status.value.entry == 0 && now - commandAt > 75000 && have == 0) finish(Phase.FAILED, "לא התקבלו נתונים מהקו. בדקו את מספר הקו ונסו שוב.")
     }
 
     private fun onSegmentAudio(r: FastText.Result) {
@@ -374,16 +410,19 @@ object LineSession {
             Wire.parse(bytes.copyOf(len))
         } catch (e: Exception) {
             // Every block passed RS but the frame is wrong: ask for the whole segment again (bounded).
-            if (resendTries++ < 3) { startCapture(); current = null; lastBlocks = 0; LineCall.dtmf("4#", null) }
+            if (badFrames++ < 4) { CallDiag.event("bad frame: ${e.message}"); current = null; lastBlocks = 0; key("4#") }
             else finish(Phase.FAILED, "נתונים שגויים התקבלו מהקו. מה שהתקבל נשמר. נסו שוב.")
             return
         }
         if (seg.part == Wire.PART_CONTROL) return onControl(JSONObject(seg.json))
         val store = Store.get(ctx)
+        // When a key press is lost the server repeats the last segment: save it again, but count it once.
+        val isNew = gotThisCall.add(seg.editionNo to seg.index)
         store.saveSegment(seg, bytes.copyOf(len))
+        if (isNew) resendTries = 0
         set {
-            val total = wantedIndices?.size ?: seg.count
-            it.copy(segmentsDone = it.segmentsDone + 1, segmentsTotal = total, bytes = it.bytes + len, editionNo = seg.editionNo,
+            val total = if (wantedIndices != null) it.segmentsTotal else seg.count
+            it.copy(segmentsDone = it.segmentsDone + (if (isNew) 1 else 0), segmentsTotal = total, bytes = it.bytes + len, editionNo = seg.editionNo,
                 message = if (seg.part == Wire.PART_MAGAZINE) "מקבל את המגזין" else "מקבל חדשות")
         }
         send("8#")
@@ -393,6 +432,7 @@ object LineSession {
         when (o.optString("t")) {
             "hello" -> {
                 helloSeen = true
+                lastHello = o
                 // Every login tells the app whether this phone is the admin phone (friends' phones never are).
                 AdminState.setAdmin(ctx, o.optBoolean("admin", false))
                 if (request == Request.ADMIN && !o.optBoolean("admin", false))
@@ -430,7 +470,18 @@ object LineSession {
             }
             "done" -> verifyAndFinish()
             "cancelled" -> finish(Phase.CANCELLED, "הקבלה בוטלה.")
-            "error" -> { if (o.optString("code") == "not_admin") AdminState.setAdmin(ctx, false); finish(Phase.FAILED, o.optString("msg", "שגיאה בשרת").ifEmpty { "שגיאה בשרת" } +
+            "error" -> { if (o.optString("code") == "server" && recover("server error")) return
+                // A digit of the code can get lost on the line, and a server restart forgets the login: log in once more.
+                if (o.optString("code") == "auth" && recoveries == 0) {
+                    recoveries++; CallDiag.event("login again")
+                    helloSeen = false
+                    send("9" + Prefs(ctx).deviceKey + "#")
+                    loginAt = commandAt
+                    val at = loginAt
+                    ui.postDelayed({ checkLogin(at) }, 20000)
+                    return
+                }
+                if (o.optString("code") == "not_admin") AdminState.setAdmin(ctx, false); finish(Phase.FAILED, o.optString("msg", "שגיאה בשרת").ifEmpty { "שגיאה בשרת" } +
                 when (o.optString("code")) { "auth" -> ". בדקו את קוד המכשיר בהגדרות."; "rate" -> ""; else -> "" }) }
             else -> finish(Phase.FAILED, "התקבלה תשובה לא מוכרת מהשרת.")
         }
@@ -450,6 +501,7 @@ object LineSession {
         }
         val ok = byPart.isNotEmpty() && needed.all { it in have }
         if (ok) finish(Phase.DONE, "המהדורה התקבלה ונבדקה בהצלחה.", verified = true)
+        else if (recover("incomplete edition")) return
         else finish(Phase.FAILED, "המהדורה לא התקבלה במלואה. מה שהתקבל נשמר, ואפשר להמשיך את הקבלה.")
     }
 
@@ -472,8 +524,8 @@ object LineSession {
         } catch (_: Exception) {}
     }
 
-    private fun startCapture() { capLen = 0; cap = ShortArray(1_440_000) }
-    private fun stopCapture() { cap = null; capLen = 0; current = null }
+    private fun startCapture() { cap = null; capLen = 0; loudFrames = 0; cap = ShortArray(1_440_000) }
+    private fun stopCapture() { captureToken++; cap = null; capLen = 0; current = null }
 
     @SuppressLint("MissingPermission")
     private fun startListening() {
@@ -494,11 +546,15 @@ object LineSession {
                 val frame = ShortArray(160)
                 while (listening) {
                     val n = rec.read(frame, 0, frame.size)
-                    if (n <= 0) break
+                    if (n <= 0) {
+                        // The recorder died (audio route change): without this the screen would stay on "receiving" forever.
+                        if (listening) ui.post { finish(Phase.FAILED, "ההאזנה לשיחה נקטעה. חלקים שהושלמו נשמרו, ואפשר להמשיך מהם.") }
+                        break
+                    }
                     CallDiag.add(frame, n)
                     var e = 0.0
                     for (i in 0 until n) e += frame[i] * frame[i].toDouble()
-                    if (sqrt(e / n) / 32768.0 > 0.012) lastLoud = System.currentTimeMillis()
+                    if (sqrt(e / n) / 32768.0 > 0.012) { lastLoud = System.currentTimeMillis(); if (cap != null) loudFrames++ }
                     val c = cap
                     if (c != null) {
                         val m = minOf(n, c.size - capLen)
@@ -516,7 +572,7 @@ object LineSession {
         }, "mivzak-listen").start()
     }
 
-    private fun stopListening() { listening = false; cap = null }
+    private fun stopListening() { captureToken++; listening = false; cap = null }
 
     private fun am() = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
 

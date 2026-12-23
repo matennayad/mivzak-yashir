@@ -160,6 +160,11 @@ public final class FastText {
     }
 
     static int[] rsDecode(int[] iArr) {
+        return rsDecode(iArr, PAR / 2);
+    }
+
+    /** Null when more than [maxErrors] symbols had to be corrected. */
+    static int[] rsDecode(int[] iArr, int maxErrors) {
         int[] iArr2;
         int[] iArr3 = (int[]) iArr.clone();
         int length = iArr3.length;
@@ -206,7 +211,7 @@ public final class FastText {
             }
             int[] copyOfRange = Arrays.copyOfRange(iArr6, i7, iArr6.length);
             int length2 = copyOfRange.length - 1;
-            if (length2 * 2 > PAR) {
+            if (length2 > maxErrors) {
                 return null;
             }
             int[] iArr8 = new int[copyOfRange.length];
@@ -261,7 +266,11 @@ public final class FastText {
     }
 
     static int[] blockDecode(int[] iArr) {
-        int[] rsDecode = rsDecode(iArr);
+        return blockDecode(iArr, PAR / 2);
+    }
+
+    static int[] blockDecode(int[] iArr, int maxErrors) {
+        int[] rsDecode = rsDecode(iArr, maxErrors);
         if (rsDecode == null) {
             return null;
         }
@@ -302,7 +311,9 @@ public final class FastText {
         /** Keep good blocks, fill holes from a later (partial) transmission - Talk.merge() in Maane Yashir. */
         public static Result merge(Result base, Result add) {
             if (add == null || add.blocks == null) return base;
-            if (base == null || base.blocks == null || base.total != add.total) return add;
+            if (base == null || base.blocks == null) return add;
+            // Different sizes: one of them is a false decode. Keep the one with more blocks.
+            if (base.total != add.total) return count(add) >= count(base) ? add : base;
             for (int i = 0; i < add.total; i++) if (base.blocks[i] == null) base.blocks[i] = add.blocks[i];
             return FastText.decode(new short[0], 0, base);
         }
@@ -512,6 +523,8 @@ public final class FastText {
                 win = r;
                 winAt = st[1];
             }
+            // Nearly everything that was sent so far is decoded: no need to try weaker start signals.
+            if (r.complete || have > 0 && have >= (i - st[1]) / (BLOCK * st[0]) - 2) break;
         }
         if (win == null) {
             return finish(result);
@@ -580,9 +593,10 @@ public final class FastText {
     private static Result decodeFrom(short[] sArr, int i, int i2, int i3, Result result) {
         int[] iArr = new int[CW];
         double[] dArr = new double[CW];
+        Map<Integer, int[][]> bySize = new HashMap<>();
         int i4 = 0;
         int i5 = i3;
-        while ((i2 * BLOCK) + i5 <= i && i4 < 3) {
+        while ((i2 * BLOCK) + i5 <= i && i4 < 12) {
             int best = best(sArr, i, (i5 - (i2 * 2)) - (i2 / 2), (i2 * 2) + i5 + (i2 / 2), i2, SYNC, 0.3d);
             if (best < 0) {
                 // The line can drop or stretch a fraction of a second: look for the next sync over a whole block.
@@ -625,7 +639,7 @@ public final class FastText {
                         for (int i12 = 1; i12 < CW && iArr2 == null; i12++) {
                             System.arraycopy(iArr, 0, iArr5, 0, i12);
                             System.arraycopy(iArr3, i12, iArr5, i12, 60 - i12);
-                            iArr2 = blockDecode(iArr5);
+                            iArr2 = blockDecode(iArr5, 2); // ~120 splices are tried: a heavily corrected one is probably a wrong block
                             if (iArr2 != null) {
                                 i11 = readCw2;
                             }
@@ -637,15 +651,23 @@ public final class FastText {
                     readCw = i7;
                 }
                 if (blockDecode != null) {
-                    if (result.blocks == null || result.total != blockDecode[1]) {
-                        result.total = blockDecode[1];
-                        result.blocks = new int[blockDecode[1]][];
-                    }
-                    result.blocks[blockDecode[0]] = Arrays.copyOfRange(blockDecode, 2, blockDecode.length);
+                    // A wrong block may claim another size: it must not erase the good ones. The size most blocks agree on wins.
+                    int[][] same = bySize.computeIfAbsent(blockDecode[1], k -> new int[k][]);
+                    if (same[blockDecode[0]] == null) same[blockDecode[0]] = Arrays.copyOfRange(blockDecode, 2, blockDecode.length);
                 }
                 int max = Math.max(readCw, ((i2 * BLOCK) + best) - i2);
                 i4 = 0;
                 i5 = max;
+            }
+        }
+        int most = 0;
+        for (Map.Entry<Integer, int[][]> e : bySize.entrySet()) {
+            int n = 0;
+            for (int[] x : e.getValue()) if (x != null) n++;
+            if (n > most) {
+                most = n;
+                result.total = e.getKey();
+                result.blocks = e.getValue();
             }
         }
         return finish(result);

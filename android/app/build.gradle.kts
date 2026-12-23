@@ -13,8 +13,8 @@ android {
         applicationId = "il.mivzak.yashir"   // separate from Maane Yashir (il.kavshirim.ai)
         minSdk = 26
         targetSdk = 33                        // same as Maane Yashir: root/dialer flow tested there
-        versionCode = 12
-        versionName = "1.3.6"
+        versionCode = 13
+        versionName = "1.3.7"
     }
 
     signingConfigs {
