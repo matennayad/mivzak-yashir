@@ -194,6 +194,11 @@ def _did_you_know(pool: list[dict], budget: RunBudget) -> list[dict]:
     return out
 
 
+def _id(v) -> int:
+    """The model sometimes answers "#123" or "123" for the id it was shown as #123."""
+    return int(re.sub(r"\D", "", str(v)))
+
+
 def _jokes(budget: RunBudget) -> list[dict]:
     rows = connect().execute("""SELECT a.id, a.body, a.url, s.name FROM articles a JOIN sources s ON s.id=a.source_id
                                 WHERE s.section='jokes' AND a.rejected_reason IS NULL ORDER BY a.collected_at DESC LIMIT 60""").fetchall()
@@ -211,11 +216,13 @@ def _jokes(budget: RunBudget) -> list[dict]:
     out = []
     for j in listed(res, "jokes")[:10]:
         try:
-            r = by_id[int(j["id"])]
+            r = by_id[_id(j.get("id"))]
         except Exception:
             continue
         out.append({"text": j.get("text_he", ""), "original": r["body"], "refs": [{"name": r["name"], "url": r["url"]}]})
-    return [j for j in out if j["text"]]
+    out = [j for j in out if j["text"]]
+    log("magazine", f"jokes: {len(rows)} candidates, model kept {len(listed(res, 'jokes'))}, published {len(out)}")
+    return out
 
 
 def _on_this_day(budget: RunBudget) -> list[dict]:
@@ -234,7 +241,7 @@ def _on_this_day(budget: RunBudget) -> list[dict]:
     out = []
     for e in listed(res, "events")[:5]:
         try:
-            r = by_id[int(e["id"])]
+            r = by_id[_id(e.get("id"))]
         except Exception:
             continue
         out.append({"year": e.get("year"), "title": e.get("title", ""), "text": e.get("text", ""), "refs": [{"name": r["name"], "url": r["url"]}]})
