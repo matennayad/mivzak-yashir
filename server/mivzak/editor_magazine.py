@@ -229,18 +229,20 @@ def _judge_hebrew_jokes(budget: RunBudget) -> int:
             log("magazine", f"jokes batch failed: {e}", "error")
             return {}
 
-    judged = 0
+    # wait for every answer before writing: an open write here would lock the database for the AI threads
     with ThreadPoolExecutor(max_workers=settings.ai_concurrency) as ex:
-        for batch, res in zip(batches, ex.map(run, batches)):
-            ids = {r["id"] for r in batch}
-            for j in listed(res, "jokes"):
-                try:
-                    jid, score = _id(j.get("id")), float(j.get("score"))
-                except (TypeError, ValueError):
-                    continue
-                if jid in ids:
-                    conn.execute("UPDATE articles SET score=? WHERE id=?", (score, jid))
-                    judged += 1
+        results = list(ex.map(run, batches))
+    judged = 0
+    for batch, res in zip(batches, results):
+        ids = {r["id"] for r in batch}
+        for j in listed(res, "jokes"):
+            try:
+                jid, score = _id(j.get("id")), float(j.get("score"))
+            except (TypeError, ValueError):
+                continue
+            if jid in ids:
+                conn.execute("UPDATE articles SET score=? WHERE id=?", (score, jid))
+                judged += 1
     conn.commit()
     return judged
 
@@ -292,7 +294,11 @@ def _translated_jokes(budget: RunBudget) -> list[dict]:
 
 def _jokes(budget: RunBudget) -> list[dict]:
     """Hebrew jokes as they are; translated ones only when there is no Hebrew joke to publish."""
-    return _hebrew_jokes(budget) or _translated_jokes(budget)
+    try:
+        return _hebrew_jokes(budget) or _translated_jokes(budget)
+    except Exception as e:  # noqa: BLE001 - the jokes never cost the rest of the magazine
+        log("magazine", f"jokes failed: {e}", "error")
+        return []
 
 
 def _on_this_day(budget: RunBudget) -> list[dict]:

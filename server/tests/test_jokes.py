@@ -82,3 +82,36 @@ def test_failed_batch_keeps_the_rest(monkeypatch):
         return {"jokes": [{"id": user.split("#")[1].split(":")[0], "score": 8}]}
     monkeypatch.setattr(mag, "chat_json", chat)
     assert mag._judge_hebrew_jokes(None) == 4  # 3 jokes + the filler; the refused one stays unjudged
+
+
+def test_judging_does_not_lock_the_database(monkeypatch):
+    """The AI layer records every call from its own thread; saving scores must not hold the write lock meanwhile (edition 1011)."""
+    import time
+    collect, mag, sources = _load(monkeypatch)
+    from mivzak.db import connect
+    _collect(monkeypatch, collect, sources, [(i + 1, f"בדיחה {w}") for i, w in enumerate(["חתול", "כלב", "רופא", "נהג", "טבח", "דייג"])])
+    monkeypatch.setattr(mag, "JOKES_BATCH", 1)
+    monkeypatch.setattr(mag.settings, "ai_concurrency", 2)
+
+    def chat(task, system, user, **k):
+        jid = int(user.split("#")[1].split(":")[0])
+        c = connect()
+        c.execute("PRAGMA busy_timeout=300")
+        time_wait.wait(0.05 * (jid % 3))
+        c.execute("INSERT INTO ai_usage(ts, task) VALUES(?,?)", (time.time(), task))
+        c.commit()
+        return {"jokes": [{"id": jid, "score": 8}]}
+    import threading
+    time_wait = threading.Event()
+    monkeypatch.setattr(mag, "chat_json", chat)
+    assert mag._judge_hebrew_jokes(None) == 7
+    assert connect().execute("SELECT COUNT(*) FROM ai_usage").fetchone()[0] == 7
+
+
+def test_a_jokes_failure_keeps_the_magazine(monkeypatch):
+    _, mag, _ = _load(monkeypatch)
+
+    def boom(budget):
+        raise RuntimeError("down")
+    monkeypatch.setattr(mag, "_hebrew_jokes", boom)
+    assert mag._jokes(None) == []
