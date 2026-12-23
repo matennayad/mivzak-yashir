@@ -135,6 +135,8 @@ fun ReceiveScreen(nav: Nav) {
                 s.phase == Phase.FAILED || s.phase == Phase.CANCELLED -> {
                     PrimaryButton(if (s.segmentsDone > 0) "המשך קבלה" else "נסה שוב") { LineSession.start(ctx, s.request ?: Request.DAILY) }
                     Spacer(Modifier.height(10.dp))
+                    SecondaryButton("שליחת השיחה לבדיקה") { il.mivzak.yashir.line.CallDiag.share(ctx) }
+                    Spacer(Modifier.height(8.dp))
                     SecondaryButton("חזרה לבית") { LineSession.reset(); nav.go(Route.Home) }
                 }
                 else -> PrimaryButton("חזרה לבית") { LineSession.reset(); nav.go(Route.Home) }

@@ -59,6 +59,15 @@ fun SettingsScreen(nav: Nav) {
                 }
                 Text("שינוי", color = p.action)
             }
+            if (il.mivzak.yashir.line.CallDiag.has(ctx)) {
+                Row(Modifier.fillMaxWidth().clickable { il.mivzak.yashir.line.CallDiag.share(ctx) }.padding(vertical = 12.dp)) {
+                    Column(Modifier.weight(1f)) {
+                        Text("שליחת השיחה האחרונה לבדיקה", color = p.text, style = MaterialTheme.typography.titleMedium)
+                        Text("הצלילים כפי שהטלפון שמע אותם (" + il.mivzak.yashir.line.CallDiag.when_(ctx) + "). נשמרת רק השיחה האחרונה.", color = p.sub, style = MaterialTheme.typography.bodyMedium)
+                    }
+                    Text("שליחה", color = p.action)
+                }
+            }
             Toggle("קבלה שקטה", if (Module.canHear(ctx)) "זמין במכשיר הזה" else "דורש רוט והרשאת מערכת (במסך ההגדרה)", prefs.silent) { prefs.silent = it }
 
             Group("התראות")
